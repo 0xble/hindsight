@@ -334,6 +334,45 @@ describe("retainLiveSession — incremental write-back", () => {
     expect(second[2]).toBe("conversation:s1"); // same document id — append targets it
   });
 
+  it("dates an append from its first appended turn, not the session start", async () => {
+    const { retain, client } = stubClient();
+    const cursors = memoryCursorStore();
+    const dayOne = { role: "user", content: "day one", timestamp: "2026-01-01T00:00:00Z" };
+    const dayTwo = { role: "assistant", content: "day two", timestamp: "2026-01-03T12:00:00Z" };
+
+    await write(client, [dayOne], cursors);
+    await write(client, [dayOne, dayTwo], cursors);
+
+    expect(retain.mock.calls[0][5].timestamp).toBe("2026-01-01T00:00:00Z");
+    expect(retain.mock.calls[1][5]).toMatchObject({
+      timestamp: "2026-01-03T12:00:00Z",
+      updateMode: "append",
+    });
+  });
+
+  it("keeps the appended turn's timestamp when replaying a buffered append", async () => {
+    const { retain, client } = stubClient();
+    const cursors = memoryCursorStore();
+    const dayOne = { role: "user", content: "day one", timestamp: "2026-01-01T00:00:00Z" };
+    const dayTwo = { role: "assistant", content: "day two", timestamp: "2026-01-03T12:00:00Z" };
+    const dayThree = { role: "user", content: "day three", timestamp: "2026-01-04T09:00:00Z" };
+
+    await write(client, [dayOne], cursors);
+    retain.mockRejectedValueOnce(new Error("timeout"));
+    await expect(write(client, [dayOne, dayTwo], cursors)).rejects.toThrow("timeout");
+    retain.mockResolvedValue(undefined);
+    await write(client, [dayOne, dayTwo, dayThree], cursors);
+
+    expect(retain.mock.calls[2][5]).toMatchObject({
+      timestamp: "2026-01-03T12:00:00Z",
+      updateMode: "append",
+    });
+    expect(retain.mock.calls[3][5]).toMatchObject({
+      timestamp: "2026-01-04T09:00:00Z",
+      updateMode: "append",
+    });
+  });
+
   it("remembers a confirmed append capability, so a failed probe on a later Stop still appends (#4560)", async () => {
     const cursors = memoryCursorStore();
     await write(stubClient().client, turns(2), cursors);

@@ -319,6 +319,16 @@ export async function retainLiveSession(
   );
 }
 
+/** Return the source timestamp of the first turn in an append payload, preserving the session start as a legacy fallback. */
+function firstAppendedTimestamp(content: string, fallback: string): string {
+  try {
+    const first = JSON.parse(content.split("\n", 1)[0]) as { timestamp?: unknown };
+    return typeof first.timestamp === "string" && first.timestamp ? first.timestamp : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 async function writeSession(
   client: HindsightClient,
   sessionId: string,
@@ -404,7 +414,7 @@ async function writeSession(
       ],
       "conversation",
       {
-        timestamp: startTs,
+        timestamp: append ? firstAppendedTimestamp(content, startTs) : startTs,
         updateMode: append ? "append" : undefined,
         operationId,
         metadata: {
