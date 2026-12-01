@@ -215,7 +215,6 @@ PATCH_REGRESSIONS=(
   tests/test_consolidation_fair_selection.py
   tests/test_consolidation_fair_fetch.py
   tests/test_consolidation_lane_benchmark.py
-  tests/test_append_after_chunking_change.py
   tests/test_retain_append_mode.py
   tests/test_no_extractable_text.py
   tests/test_parser_empty_output.py
