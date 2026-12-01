@@ -1973,8 +1973,8 @@ def _pop_knowledge_pictures(tool_results: list[Any]) -> list[EvidenceImage]:
     """The knowledge-bank pictures the round's recall calls returned, taken out of their outputs."""
     pictures: list[EvidenceImage] = []
     for result in tool_results:
-        if isinstance(result, tuple) and isinstance(result[0], dict):
-            pictures.extend(result[0].pop(KB_IMAGES_KEY, None) or [])
+        if isinstance(result, _TimedToolResult) and isinstance(result.output, dict):
+            pictures.extend(result.output.pop(KB_IMAGES_KEY, None) or [])
     return pictures
 
 
