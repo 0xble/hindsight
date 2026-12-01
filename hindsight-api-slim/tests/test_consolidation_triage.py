@@ -379,7 +379,9 @@ async def test_an_injected_engine_is_the_one_triage_asks():
             bank_id="bank",
             memories=memories,
             request_context=object(),
-            config=SimpleNamespace(consolidation_use_decision_model=True, observations_mission=""),
+            config=SimpleNamespace(
+                consolidation_use_decision_model=True, observations_mission="", llm_language_integrity="off"
+            ),
         )
 
     # The fake's chatter verdict settled the fact, so the LLM was not asked.
