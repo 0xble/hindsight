@@ -47,8 +47,8 @@ from ...extensions.operation_validator import (
 from ...metrics import get_metrics_collector
 from ...operation_runs import timed_operation
 from ...worker.stage import set_stage
-from ..chunk_ids import resolve_chunk_id_in
 from ..bank_life import assert_job_bank_alive
+from ..chunk_ids import resolve_chunk_id_in
 from ..db import DatabaseBackend
 from ..db_utils import DEFAULT_BASE_DELAY, DEFAULT_MAX_DELAY, DEFAULT_MAX_RETRIES, _backoff_delay, acquire_with_retry
 from ..document_history import (
