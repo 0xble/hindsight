@@ -23,6 +23,7 @@ case "$profile" in
   *) usage ;;
 esac
 
+if [[ "${1:-}" == nightly ]]; then exec scripts/ci/dbg.sh; fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 
