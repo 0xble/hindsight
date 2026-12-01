@@ -145,12 +145,13 @@ stale-reference recovery, atomic language validation and bounded schema correcti
 remain intentional divergences. Retain their existing regression suites when
 upstream changes consolidation signatures or typed store models.
 
-Append strategy retention is now upstream-owned: the append path carries
+Append strategy retention is upstream-owned: the append path carries
 complete caller item instead of copying individual fields (#4590, implemented by
-released PR #4778). Keep only the fork's unmatched-rechunk tail handling,
-exercised by `tests/test_append_after_chunking_change.py`, alongside upstream's
-`tests/test_retain_append_mode.py`. Own PR #4591 is closed and superseded by
-#4778. Do not update the obsolete contribution head.
+released PR #4778), covered by upstream's `tests/test_retain_append_mode.py`.
+The fork's unmatched-rechunk tail handling was removed because it re-extracted
+oversized appends and failed `tests/test_oversized_append_keeps_old_facts.py`.
+Own PR #4591 is closed and superseded by #4778. Do not update the obsolete
+contribution head.
 
 ## Observation Metadata Staleness Fence
 
