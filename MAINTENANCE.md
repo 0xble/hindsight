@@ -81,7 +81,7 @@ run the HINDSIGHT-003 regression from the repository root.
 Resolve conflicts with a recorded patch in the fork PR, keeping upstream behavior plus the patch's intent and adding or keeping its regression test. Fix failing gates and retry under the normal reviewed path, never weakening a test or gate. Publish to owned
 `origin` through the fork PR, land after exact-head review and required checks,
 then deploy through the promotion path with its backups, canaries, and automatic
-rollback. Escalate to Brian only when a patch's intent cannot be preserved, the same fix fails twice, rollback fires twice, or the change crosses money, credentials, production-customer systems, or routing outside this contract. Before `Updated` or `Already current`, fetch
+rollback. Escalate to Brian only when a patch's intent cannot be preserved, the same fix fails twice, rollback fires twice, or the change crosses money, credentials, production-customer systems, or routing outside this contract, and report `Blocked` with the exact failed stage, refs, and evidence. Before `Updated` or `Already current`, fetch
 upstream tags again and require zero release-only commits with
 `git rev-list --left-right --count <latest-release-tag>...main`, then read back
 local/`origin/main` SHA parity. After deployment, require exact installed/runtime
