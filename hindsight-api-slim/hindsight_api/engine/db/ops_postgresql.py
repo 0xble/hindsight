@@ -9,6 +9,7 @@ from datetime import datetime
 
 import asyncpg
 
+from ..aiohttp_session import LoopLocal
 from .base import DatabaseConnection
 from .ops import (
     ChunkIdOwnedByAnotherBank,
@@ -110,21 +111,15 @@ class PostgreSQLOps(DataAccessOps):
     """PostgreSQL-specific data access operations using unnest and LATERAL."""
 
     def __init__(self) -> None:
-        # Per-table serialization of per-bank vector-index DDL within this
-        # process. Concurrent index DDL on one relation deadlocks by design:
-        # DROP INDEX CONCURRENTLY holds ShareUpdateExclusive while it waits out
-        # every transaction whose snapshot could still see the index — including
-        # other sessions' index DDL queued on that same lock — so many banks
-        # deleted at once form a wait cycle Postgres resolves by killing one.
-        # A session advisory lock would serialize this across processes too, but
-        # advisory locks are banned here (poolers hand sessions around; see the
-        # Database Locking standard). In-process the asyncio lock removes the
-        # cycle outright; across processes the callers' retry-with-backoff
-        # absorbs the (now much rarer) collisions.
-        self._index_ddl_locks: dict[str, asyncio.Lock] = {}
+        # The ops singleton outlives individual event loops. Serialize index DDL
+        # per table within a loop: DROP INDEX CONCURRENTLY can wait for snapshots
+        # held by other sessions' queued DDL, creating a deadlock. Across loops
+        # and processes, the callers' existing retries handle these collisions.
+        # Advisory locks are not safe behind connection poolers.
+        self._index_ddl_locks: LoopLocal[dict[str, asyncio.Lock]] = LoopLocal(dict)
 
     def _index_ddl_lock(self, table: str) -> asyncio.Lock:
-        return self._index_ddl_locks.setdefault(table, asyncio.Lock())
+        return self._index_ddl_locks.get().setdefault(table, asyncio.Lock())
 
     @property
     def uses_observation_sources_table(self) -> bool:
@@ -1422,7 +1417,7 @@ class PostgreSQLOps(DataAccessOps):
         # (delete_bank) runs this on an autocommit connection after its delete
         # transaction has committed — CONCURRENTLY cannot run inside a tx.
         #
-        # The in-process lock serializes concurrent bank creates and deletes
+        # The loop-local lock serializes concurrent bank creates and deletes
         # against each other; its key must match create_bank_vector_indexes',
         # whose `table` is the fq name this reconstructs from `schema`. It does
         # not cover the maintenance operation, which reconciles the same indexes

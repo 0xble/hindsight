@@ -215,7 +215,6 @@ PATCH_REGRESSIONS=(
   tests/test_consolidation_fair_selection.py
   tests/test_consolidation_fair_fetch.py
   tests/test_consolidation_lane_benchmark.py
-  tests/test_append_after_chunking_change.py
   tests/test_retain_append_mode.py
   tests/test_no_extractable_text.py
   tests/test_parser_empty_output.py
@@ -300,7 +299,9 @@ run curation-guard api uv run --frozen --extra all pytest -n 0 tests/test_guarde
 if [[ "$profile" == gate ]]; then
   run patch-regressions api uv run --frozen --extra all pytest -m "$OFFLINE_MARKERS" "${PATCH_REGRESSIONS[@]}"
 else
-  run offline-suite api uv run --frozen --extra all pytest -m "$OFFLINE_MARKERS" "${LIVE_LLM_TESTS[@]}" --ignore=tests/test_curation_batch.py --ignore=tests/test_guarded_curation.py
+  # Eight xdist workers grow to about 2 GB each over the full suite and exhaust the
+  # 16 GB hosted runner, which then kills the step mid-run. Four fit with headroom.
+  run offline-suite api uv run --frozen --extra all pytest -n 4 -m "$OFFLINE_MARKERS" "${LIVE_LLM_TESTS[@]}" --ignore=tests/test_curation_batch.py --ignore=tests/test_guarded_curation.py
 fi
 run curation-batch-regressions api uv run --frozen --extra all pytest -n0 tests/test_curation_batch.py
 run system-stories system_stories
