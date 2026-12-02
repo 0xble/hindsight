@@ -25,9 +25,12 @@ Two layers are proven here:
 
 import asyncio
 import uuid
+from contextlib import nullcontext
+from typing import cast
 
 import pytest
 
+from hindsight_api.engine.db.base import DatabaseConnection
 from hindsight_api.engine.db.ops_postgresql import PostgreSQLOps
 from hindsight_api.engine.db_utils import retry_with_backoff
 from hindsight_api.engine.retain.bank_utils import _BANK_INDEX_FACT_TYPES, _bank_index_name, _vector_index_clause
@@ -53,6 +56,13 @@ class _OverlapTrackingConn:
         self.max_in_flight = 0
         self._in_flight = 0
         self._fail_on = fail_on
+
+    def transaction(self):
+        return nullcontext()
+
+    async def fetchval(self, query):
+        assert query == "SELECT current_setting('lock_timeout')"
+        return "0"
 
     async def execute(self, query, *args, **kwargs):
         self.calls.append(query)
@@ -81,6 +91,32 @@ async def test_concurrent_drops_on_one_table_serialize():
 
     assert len(conn.calls) == 3 * len(_BANK_INDEX_FACT_TYPES)
     assert conn.max_in_flight == 1, "vector-index DDL statements overlapped despite the per-table lock"
+
+
+def test_create_and_drop_serialize_on_successive_event_loops():
+    # PostgreSQLOps is shared by the backend and outlives individual loops.
+    ops = PostgreSQLOps()
+
+    async def create_and_drop():
+        conn = _OverlapTrackingConn()
+        db_conn = cast(DatabaseConnection, conn)  # Implements the DDL methods exercised here.
+        await asyncio.gather(
+            ops.create_bank_vector_indexes(
+                db_conn,
+                f"{_SCHEMA}.memory_units",
+                "create-bank",
+                uuid.uuid4().hex,
+                _INDEX_CLAUSE,
+                _BANK_INDEX_FACT_TYPES,
+            ),
+            ops.drop_bank_vector_indexes(db_conn, _SCHEMA, uuid.uuid4().hex, _BANK_INDEX_FACT_TYPES),
+        )
+        assert sum(sql.startswith("CREATE INDEX") for sql in conn.calls) == len(_BANK_INDEX_FACT_TYPES)
+        assert sum(sql.startswith("DROP INDEX") for sql in conn.calls) == len(_BANK_INDEX_FACT_TYPES)
+        assert conn.max_in_flight == 1
+
+    asyncio.run(create_and_drop())
+    asyncio.run(create_and_drop())
 
 
 async def test_different_tables_do_not_contend():

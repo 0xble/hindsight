@@ -163,8 +163,25 @@ async def test_document_mutation_and_relink_preserve_queue(
         units["b"],
     )
     relinking, release = asyncio.Event(), asyncio.Event()
+    allow_next_claim = asyncio.Event()
     ops_type = type(worker._backend.ops)
     original_finish = ops_type.finish_graph_maintenance_batch
+    original_claim = ops_type.claim_graph_maintenance_batch
+
+    async def pause_next_claim(
+        ops: DataAccessOps,
+        conn: DatabaseConnection,
+        table: str,
+        bank_id: str,
+        limit: int,
+        claimed_at: datetime,
+        stale_before: datetime,
+    ) -> list[str]:
+        # The relink pass can immediately drain a re-enqueue in its next batch.
+        # Observe the committed mutation before letting it take that next claim.
+        if bank_id == bank and relinking.is_set():
+            await allow_next_claim.wait()
+        return await original_claim(ops, conn, table, bank_id, limit, claimed_at, stale_before)
 
     async def pause_finish(
         ops: DataAccessOps,
@@ -200,16 +217,18 @@ async def test_document_mutation_and_relink_preserve_queue(
                 )
 
     monkeypatch.setattr(ops_type, "finish_graph_maintenance_batch", pause_finish)
+    monkeypatch.setattr(ops_type, "claim_graph_maintenance_batch", pause_next_claim)
     worker_task = asyncio.create_task(
         relink_pass(backend=worker._backend, fq_table=fq_store_table, bank_id=bank, config=None)
     )
-    tasks = [worker_task]
+    tasks: list[asyncio.Task[object]] = [worker_task]
     try:
         await asyncio.wait_for(relinking.wait(), STEP_TIMEOUT)
         # The mutation re-queues b while the worker relinks it. It may wait for
         # the relink to release the links it just wrote into a's units, but never
         # on the queue: the worker holds no queue row while it relinks (#6417).
-        tasks.append(asyncio.create_task(mutate()))
+        mutation_task = asyncio.create_task(mutate())
+        tasks.append(mutation_task)
         await wait_for_lock(race)
         assert "graph_maintenance_queue" not in await race.setup.fetchval(
             "SELECT query FROM pg_stat_activity WHERE pid=$1", race.second_pid
@@ -218,12 +237,11 @@ async def test_document_mutation_and_relink_preserve_queue(
             # Cancellation rolls back the relink. It must not consume the queued repair.
             worker_task.cancel()
         release.set()
-        results = await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 20)
-        assert results[1] is None, results
-        if cancel_relink:
-            assert isinstance(results[0], asyncio.CancelledError), results
-        else:
-            assert not isinstance(results[0], BaseException), results
+        async with asyncio.timeout(20):
+            await mutation_task
+            if cancel_relink:
+                with pytest.raises(asyncio.CancelledError):
+                    await worker_task
         doc = await mutation.get_document("a", bank, request_context=request_context)
         if replace:
             assert doc is not None and doc["original_text"] == "replacement"
@@ -233,18 +251,27 @@ async def test_document_mutation_and_relink_preserve_queue(
         # The queue is not exposed by the document API. Verify the later
         # mutation's repair survives either a committed or a cancelled claim.
         queued = await race.setup.fetch(
-            "SELECT unit_id FROM graph_maintenance_queue WHERE bank_id=$1",
+            "SELECT unit_id, claimed_at FROM graph_maintenance_queue WHERE bank_id=$1",
             bank,
         )
         assert [row["unit_id"] for row in queued] == [units["b"]]
-        monkeypatch.setattr(ops_type, "finish_graph_maintenance_batch", original_finish)
-        await relink_pass(backend=worker._backend, fq_table=fq_store_table, bank_id=bank, config=None)
+        assert queued[0]["claimed_at"] is None
+
+        allow_next_claim.set()
+        if cancel_relink:
+            async with asyncio.timeout(STEP_TIMEOUT):
+                result = await relink_pass(backend=worker._backend, fq_table=fq_store_table, bank_id=bank, config=None)
+            assert result.units_processed == 1
+        else:
+            result = await asyncio.wait_for(worker_task, STEP_TIMEOUT)
+            assert result.units_processed == 2
         assert not await race.setup.fetchval(
             "SELECT EXISTS(SELECT 1 FROM graph_maintenance_queue WHERE bank_id=$1)",
             bank,
         )
     finally:
         release.set()
+        allow_next_claim.set()
         for task in tasks:
             if not task.done():
                 task.cancel()
