@@ -432,20 +432,28 @@ async def test_text_only_pdf_preserves_existing_conversion_without_ocr_calls():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["pages", "input", "output"])
-async def test_text_only_pdf_above_ocr_bounds_preserves_real_whole_document_conversion(case):
-    from hindsight_api.engine.parsers.pdf_ocr import PDF_OCR_LIMITS
+async def test_text_only_pdf_above_ocr_bounds_preserves_real_whole_document_conversion(case, monkeypatch):
+    from dataclasses import replace
 
+    from hindsight_api.engine.parsers import pdf_ocr
+
+    if case == "input":
+        # Keep the regression focused on bypassing the input bound rather than
+        # allocating a 32 MiB synthetic PDF in every xdist worker. The real
+        # limit remains covered by mixed-page scan tests below.
+        monkeypatch.setattr(pdf_ocr, "PDF_OCR_LIMITS", replace(pdf_ocr.PDF_OCR_LIMITS, input_bytes=1))
+    limits = pdf_ocr.PDF_OCR_LIMITS
     if case == "pages":
-        original = joined_pdf([text_pdf(f"Original page {page}.") for page in range(PDF_OCR_LIMITS.pages + 1)])
+        original = joined_pdf([text_pdf(f"Original page {page}.") for page in range(limits.pages + 1)])
     elif case == "input":
-        original = text_pdf(padding_bytes=PDF_OCR_LIMITS.input_bytes)
-        assert len(original) > PDF_OCR_LIMITS.input_bytes
+        original = text_pdf()
+        assert len(original) > limits.input_bytes
     else:
         original = text_pdf("A" * 8193, unicode_mapping="\U0001f600" * 32)
     baseline = await MarkitdownParser().convert(original, "source.pdf")
     assert baseline.strip()
     if case == "output":
-        assert len(baseline.encode("utf-8")) > PDF_OCR_LIMITS.output_bytes
+        assert len(baseline.encode("utf-8")) > limits.output_bytes
     with ocr_server([]) as (url, calls):
         result = await parser(url).convert(original, "source.pdf")
     assert result == baseline
