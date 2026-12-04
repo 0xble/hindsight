@@ -1349,8 +1349,8 @@ class WorkerPoller:
             stage = holder.stage if holder is not None else "unknown"
             message = e.describe(task_type, stage)
             logger.error(f"Task {task.operation_id} timed out: {message}")
-            self._log_retain_outcome(task, "timed_out")
-            await self._write_terminal(task, "failed", lambda: self._mark_all_failed(task, message))
+            if await self._write_terminal(task, "failed", lambda: self._mark_all_failed(task, message)):
+                await self._log_retain_outcomes(task)
             await self._notify_wall_timeout(task, message, stage)
             terminal_success = False
         except DeferOperation as e:
@@ -1418,14 +1418,14 @@ class WorkerPoller:
             # and is the first thing lost to log rotation (issue #3218).
             error_message = format_task_error(e)
             logger.error(f"Task {task.operation_id} failed: {error_message}", exc_info=True)
-            self._log_retain_outcome(task, "failed")
-            await self._write_terminal(task, "failed", lambda: self._mark_all_failed(task, error_message))
+            if await self._write_terminal(task, "failed", lambda: self._mark_all_failed(task, error_message)):
+                await self._log_retain_outcomes(task)
             terminal_success = False
         else:
             # Outside the except clauses on purpose: the work already ran, so a
             # failing 'completed' write must never be turned into 'failed'.
             if await self._write_terminal(task, "completed", lambda: self._mark_all_completed(task)):
-                self._log_retain_outcome(task, "completed")
+                await self._log_retain_outcomes(task)
                 terminal_success = True
 
         # Record the metric outside the executor's exception scope so a metrics
@@ -1442,22 +1442,44 @@ class WorkerPoller:
             except Exception:
                 logger.warning(f"Failed to record worker operation metric for {task.operation_id}", exc_info=True)
 
-    def _log_retain_outcome(self, task: ClaimedTask, result: str) -> None:
-        """The terminal line a retain's trace joins on.
+    async def _log_retain_outcomes(self, task: ClaimedTask) -> None:
+        """Trace the committed state, which may differ from the attempted write.
 
-        The engine logs its own outcome only for the superseded skip, which
-        returns normally and never reaches a terminal write. Every other retain
-        ends here, so the line is written once. One id links the client's
-        dispatch, the server's timing line and this terminal line.
+        The engine can mark an operation failed and return, and a cancellation
+        can make a worker's terminal UPDATE a no-op. Use the actual row instead
+        of guessing from the executor result. The parent's id is the caller's
+        request id; the child id joins to the timing line and disambiguates
+        children of a split request. Read folded peers as well as the primary.
         """
-        if task.task_dict.get("operation_type") not in ("retain", "file_retain"):
+        if task.task_dict.get("operation_type") not in ("retain", "file_retain") or not logger.isEnabledFor(
+            logging.INFO
+        ):
             return
-        logger.info(
-            "[retain-outcome] id=%s bank=%s result=%s",
-            task.operation_id,
-            task.task_dict.get("bank_id", "-"),
-            result,
-        )
+        table = fq_table("async_operations", task.schema)
+        ids = task.all_operation_ids
+        binds = ", ".join(f"${i}" for i in range(1, len(ids) + 1))
+        try:
+            async with asyncio.timeout(1):
+                async with self._backend.acquire() as conn:
+                    rows = await conn.fetch(
+                        f"SELECT operation_id, bank_id, status, result_metadata FROM {table} "
+                        f"WHERE operation_id IN ({binds}) AND status IN ('completed', 'failed', 'cancelled')",
+                        *ids,
+                    )
+                    for row in rows:
+                        metadata = conn.parse_json(row["result_metadata"]) or {}
+                        result = row["status"]
+                        if result == "completed" and metadata.get("superseded_by"):
+                            result = "superseded"
+                        logger.info(
+                            "[retain-outcome] id=%s op=%s bank=%s result=%s",
+                            metadata.get("parent_operation_id") or row["operation_id"],
+                            row["operation_id"],
+                            row["bank_id"],
+                            result,
+                        )
+        except Exception:
+            logger.warning("Could not read committed retain outcome for %s", task.operation_id, exc_info=True)
 
     async def _write_terminal(self, task: ClaimedTask, status: str, write: Callable[[], Awaitable[None]]) -> bool:
         """Run a final status write, retrying until it lands or the deadline passes.

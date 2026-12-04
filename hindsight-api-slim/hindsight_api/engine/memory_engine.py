@@ -24111,6 +24111,13 @@ class MemoryEngine(MemoryEngineInterface):
             await self._apply_default_bank_template(bank_id, request_context)
 
         logger.info(f"Created parent operation {parent_operation_id} with {len(sub_batches)} child sub-batch(es)")
+        for payload in deferred_child_payloads:
+            logger.info(
+                "[retain-enqueue] id=%s op=%s bank=%s",
+                parent_operation_id,
+                payload["operation_id"],
+                bank_id,
+            )
 
         # Notify the task backend after commit. For BrokerTaskBackend /
         # WorkerTaskBackend in production this is a no-op because task_payload
