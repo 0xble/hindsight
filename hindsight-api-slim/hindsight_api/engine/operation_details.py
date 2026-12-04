@@ -14,8 +14,11 @@ class FileConvertRetainOperationDetails(BaseModel):
         default="file_convert_retain",
         description="Discriminator: which operation type this detail describes.",
     )
-    failure_class: Literal["low_quality_ocr", "no_extractable_text"] = Field(
-        description="Stable failure class callers may use to decide whether the source artifact is retryable.",
+    failure_class: Literal["low_quality_ocr", "no_extractable_text", "no_text_image"] = Field(
+        description=(
+            "Stable failure class callers may use to decide whether the source artifact is retryable. "
+            "no_text_image means an image with no readable text, which is not an actionable failure."
+        ),
     )
     # The wire value is one string. An anyOf(enum, const) schema makes generated
     # clients wrap that scalar in a model, breaking nested Pydantic validation.
@@ -35,6 +38,11 @@ class FileConvertRetainOperationDetails(BaseModel):
         if self.failure_class == "no_extractable_text":
             if self.failure_reason != "empty_content" or not self.parsers:
                 raise ValueError("No-text failure requires empty_content and a nonempty parser chain")
+        elif self.failure_class == "no_text_image":
+            if self.failure_reason == "empty_content" and not self.parsers:
+                raise ValueError("An image with no extracted text requires a nonempty parser chain")
+            if self.failure_reason != "empty_content" and self.parsers is not None:
+                raise ValueError("An image rejected for OCR quality carries no parser chain")
         elif self.failure_reason == "empty_content" or self.parsers is not None:
             raise ValueError("OCR failure requires an OCR reason and no parser chain")
         return self

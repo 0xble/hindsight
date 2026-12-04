@@ -166,7 +166,7 @@ from .operation_metadata import (
     RetainOutcomeMetadata,
 )
 from .parsers.base import NoExtractableContentError
-from .parsers.ocr_quality import LowQualityOcrError
+from .parsers.ocr_quality import LowQualityOcrError, is_image_input
 from .parsers.transport import is_retryable_file_transport_error
 from .sql import SQLDialect, create_sql_dialect
 from .sql.postgresql import page_bm25_arm
@@ -2437,7 +2437,12 @@ def _summarize_refresh_tool_calls(
     return summaries
 
 
-def _file_convert_failure_metadata(error: BaseException) -> dict[str, Any]:
+# An image that holds no readable text is not a broken import. Callers that
+# treat failures as actionable read this class and leave it out of the count.
+_IMAGE_NO_TEXT_FAILURE_CLASS = "no_text_image"
+
+
+def _file_convert_failure_metadata(error: BaseException, *, image: bool = False) -> dict[str, Any]:
     """Return stable metadata for a deterministic file-conversion failure.
 
     File parsing adds filename context by wrapping the parser exception, so walk
@@ -2448,14 +2453,17 @@ def _file_convert_failure_metadata(error: BaseException) -> dict[str, Any]:
     while current is not None and id(current) not in seen:
         seen.add(id(current))
         if isinstance(current, NoExtractableContentError) and current.parsers:
-            return {
+            metadata = {
                 "failure_class": "no_extractable_text",
                 "failure_reason": "empty_content",
                 "parsers": current.parsers,
             }
+            if image:
+                metadata["failure_class"] = _IMAGE_NO_TEXT_FAILURE_CLASS
+            return metadata
         if isinstance(current, LowQualityOcrError):
             return {
-                "failure_class": "low_quality_ocr",
+                "failure_class": _IMAGE_NO_TEXT_FAILURE_CLASS if image else "low_quality_ocr",
                 "failure_reason": current.reason.value,
             }
         current = current.__cause__ or current.__context__
@@ -5491,11 +5499,14 @@ class MemoryEngine(MemoryEngineInterface):
 
                     logger.error(f"Not retrying task {task_type} (non-retryable), marking as failed")
                     if operation_id:
+                        image = task_type == "file_convert_retain" and is_image_input(
+                            task_dict.get("original_filename", ""), task_dict.get("content_type")
+                        )
                         await self._mark_operation_failed(
                             operation_id,
                             error_message,
                             error_traceback,
-                            result_metadata=_file_convert_failure_metadata(e),
+                            result_metadata=_file_convert_failure_metadata(e, image=image),
                         )
                 elif _is_non_retryable_task_error(e):
                     # Non-retryable: deterministic task failures (integrity violations,

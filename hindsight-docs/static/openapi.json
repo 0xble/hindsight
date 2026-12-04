@@ -16871,10 +16871,11 @@
             "type": "string",
             "enum": [
               "low_quality_ocr",
-              "no_extractable_text"
+              "no_extractable_text",
+              "no_text_image"
             ],
             "title": "Failure Class",
-            "description": "Stable failure class callers may use to decide whether the source artifact is retryable."
+            "description": "Stable failure class callers may use to decide whether the source artifact is retryable. no_text_image means an image with no readable text, which is not an actionable failure."
           },
           "failure_reason": {
             "type": "string",

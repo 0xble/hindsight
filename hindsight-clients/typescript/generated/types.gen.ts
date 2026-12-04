@@ -3386,7 +3386,7 @@ export type FileConvertRetainOperationDetails = {
    *
    * Stable failure class callers may use to decide whether the source artifact is retryable.
    */
-  failure_class: "low_quality_ocr" | "no_extractable_text";
+  failure_class: "low_quality_ocr" | "no_extractable_text" | "no_text_image";
   /**
    * Failure Reason
    *

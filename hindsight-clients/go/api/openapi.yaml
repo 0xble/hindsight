@@ -11592,6 +11592,7 @@ components:
           enum:
           - low_quality_ocr
           - no_extractable_text
+          - no_text_image
           title: Failure Class
           type: string
         failure_reason:
