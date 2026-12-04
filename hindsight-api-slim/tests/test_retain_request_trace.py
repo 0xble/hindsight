@@ -6,7 +6,10 @@ sides logged. The id is the async operation id the client already supplies.
 """
 
 import logging
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -60,19 +63,31 @@ def test_claim_wait_logging_never_raises(caplog):
 
 
 @pytest.mark.asyncio
-async def test_poller_logs_a_retain_outcome_once(caplog):
-    from hindsight_api.worker.poller import WorkerPoller
+async def test_poller_logs_committed_retain_outcomes_with_request_ids(caplog):
+    from hindsight_api.worker.poller import ClaimedTask, WorkerPoller
 
-    class _Task:
-        operation_id = "op-9"
-        task_dict = {"operation_type": "retain", "bank_id": "brianle"}
+    rows = [
+        dict(operation_id="primary", bank_id="brianle", status="failed", result_metadata={"parent_operation_id": "r1"}),
+        dict(
+            operation_id="peer",
+            bank_id="brianle",
+            status="completed",
+            result_metadata={"parent_operation_id": "r2", "superseded_by": "other"},
+        ),
+    ]
+    fetch = AsyncMock(return_value=rows)
 
+    @asynccontextmanager
+    async def acquire():
+        yield SimpleNamespace(fetch=fetch, parse_json=lambda row: row)
+
+    task = ClaimedTask("primary", {"operation_type": "retain"}, None, folded_operation_ids=["peer"])
+    worker = WorkerPoller(Mock(acquire=acquire), "test-worker", AsyncMock())
     with caplog.at_level(logging.INFO, logger="hindsight_api.worker.poller"):
-        WorkerPoller._log_retain_outcome(WorkerPoller, _Task(), "failed")
-        WorkerPoller._log_retain_outcome(
-            WorkerPoller,
-            type("T", (), {"operation_id": "x", "task_dict": {"operation_type": "consolidation"}})(),
-            "failed",
-        )
-    lines = [r.getMessage() for r in caplog.records if "[retain-outcome]" in r.getMessage()]
-    assert lines == ["[retain-outcome] id=op-9 bank=brianle result=failed"]
+        await worker._log_retain_outcomes(task)
+    fetch.assert_awaited_once()
+    assert fetch.await_args_list[0].args[1:] == ("primary", "peer")
+    assert [r.getMessage() for r in caplog.records if "[retain-outcome]" in r.getMessage()] == [
+        "[retain-outcome] id=r1 op=primary bank=brianle result=failed",
+        "[retain-outcome] id=r2 op=peer bank=brianle result=superseded",
+    ]

@@ -200,6 +200,8 @@ PATCH_REGRESSIONS=(
   tests/test_observation_search_vector.py
   tests/test_consolidation_deadlock_order.py
   tests/test_retain_consolidation_deadlock.py
+  tests/test_retain_relabel_link_deadlock.py
+  tests/test_retain_request_trace.py
   tests/test_document_history.py
   tests/test_llm_trace.py
   tests/test_operation_runs.py
