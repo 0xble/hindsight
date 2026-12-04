@@ -49,6 +49,13 @@ use the configurable policy below without destructive changes to source facts.
   before any batch write. Recognizable fenced or inline code and
   source-evidenced quotations stay exempt. `tests/LANGUAGE_PREVENTION.md` holds
   the full contract and the rollout and recovery procedure.
+- **Log volume:** Every per-output verdict is counted by the `language_integrity`
+  metric. Only `mismatch` verdicts log at INFO, and each corrective retry
+  (retain, consolidation, consolidation dedup) logs a
+  `generated_language_mismatch` warning. `copied`, `preserved` and `unchecked`
+  verdicts log at DEBUG, because one INFO line per generated field made up
+  about 39% of server stdout. Keep this split when adopting upstream logging
+  changes. `test_safe_evaluation_logs_only_mismatch_verdicts_at_info` owns it.
 - **v1.1.0 test adaptation (2026-10-30):** The released consolidation path
   copies Pydantic responses before reference and language validation. Use the
   response model's `model_construct` in malformed-reference fixtures instead
