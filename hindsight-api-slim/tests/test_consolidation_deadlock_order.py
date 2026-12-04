@@ -223,4 +223,4 @@ async def test_store_observation_count_matches_sql_containment(monkeypatch, dial
 def test_document_update_prelocks_in_same_order():
     # The same connection is passed by the caller inside its retain transaction.
     source = Path(fact_storage.__file__).read_text()
-    assert "WHERE bank_id = $1 AND document_id = $2\n        ORDER BY id FOR UPDATE" in source
+    assert "WHERE bank_id = $1 AND document_id = $2\n        ORDER BY id FOR NO KEY UPDATE" in source

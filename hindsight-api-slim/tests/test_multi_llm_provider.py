@@ -107,6 +107,12 @@ async def test_call_with_tools_fails_over_too():
 # ── cooldown ──────────────────────────────────────────────────────────────────
 
 
+@pytest.fixture(autouse=True)
+def _no_jitter(monkeypatch):
+    """Exact cooldowns, so the tests can step the clock across their edges."""
+    monkeypatch.setattr("hindsight_api.engine.multi_llm._jitter", lambda: 1.0)
+
+
 async def test_failed_member_is_tried_last_until_its_cooldown_ends(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
@@ -133,12 +139,90 @@ async def test_failed_member_is_tried_last_until_its_cooldown_ends(monkeypatch):
     a.behavior = "RA"
     assert (await chain.call(messages=[])).content == "RA"
 
-    # A success clears it: the next failure starts again at the base cooldown.
+    # A success ends the cooldown. Once a has stayed healthy for as long as its last
+    # cooldown, the next failure starts again at the base.
+    clock[0] += 121
     a.behavior = RuntimeError("down again")
     await chain.call(messages=[])
     clock[0] += 61
     await chain.call(messages=[])
     assert a.calls == 5
+
+
+async def test_failure_soon_after_recovery_keeps_backing_off(monkeypatch):
+    """An overloaded provider answering one request is not over the overload (#6656)."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    a = FakeMember("a", RuntimeError("server_is_overloaded"))
+    b = FakeMember("b", "RB")
+    chain = _failover(a, b)
+
+    await chain.call(messages=[])  # fails: 60s
+    clock[0] += 61
+    a.behavior = "RA"
+    assert (await chain.call(messages=[])).content == "RA"  # the probe answers
+    a.behavior = RuntimeError("server_is_overloaded")
+    clock[0] += 5
+    await chain.call(messages=[])  # sheds load again: 120s, not 60s
+    assert a.calls == 3
+    clock[0] += 61
+    assert (await chain.call(messages=[])).content == "RB"
+    assert a.calls == 3
+
+
+async def test_one_request_probes_a_member_after_its_cooldown(monkeypatch):
+    """When the cooldown ends, the requests waiting behind it don't all hit the member at once."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    release = asyncio.Event()
+
+    class SlowMember(FakeMember):
+        async def call(self, **kwargs):
+            self.calls += 1
+            await release.wait()
+            return LLMCallResult(content=self._resolve(), usage=TokenUsage())
+
+    a = SlowMember("a", RuntimeError("server_is_overloaded"))
+    b = FakeMember("b", "RB")
+    chain = _failover(a, b)
+    release.set()
+    await chain.call(messages=[])
+    assert a.calls == 1
+
+    clock[0] += 61
+    release.clear()
+    a.behavior = "RA"
+    pending = [asyncio.create_task(chain.call(messages=[])) for _ in range(5)]
+    await asyncio.sleep(0)
+    # One probe is in flight on a; the other four went straight to b.
+    assert (a.calls, b.calls) == (2, 5)
+    release.set()
+    replies = [r.content for r in await asyncio.gather(*pending)]
+    assert sorted(replies) == ["RA", "RB", "RB", "RB", "RB"]
+    # The probe succeeded: a is first again.
+    assert (await chain.call(messages=[])).content == "RA"
+
+
+async def test_probe_slot_is_released_when_the_probe_fails(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    a = FakeMember("a", RuntimeError("down"))
+    b = FakeMember("b", "RB")
+    chain = _failover(a, b)
+    await chain.call(messages=[])
+    clock[0] += 61
+    await chain.call(messages=[])  # the probe fails: 120s
+    assert a.calls == 2
+    clock[0] += 121
+    await chain.call(messages=[])  # a later probe is still possible
+    assert a.calls == 3
+
+
+def test_cooldown_jitter_stays_within_a_quarter(monkeypatch):
+    import hindsight_api.engine.multi_llm as multi_llm
+
+    monkeypatch.undo()
+    assert all(1.0 <= multi_llm._jitter() <= 1.25 for _ in range(200))
 
 
 async def test_cooling_member_is_still_tried_when_the_rest_fail(monkeypatch):

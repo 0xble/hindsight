@@ -21,9 +21,14 @@ Strategies:
   configuration docs for what this does and does not promise.
 
 A member that fails (after its own retries) is cooled down: for
-``strategy.cooldown_seconds`` it moves to the back of the order, so later requests
-stop paying for its errors and timeouts. Failing again once the cooldown is over
-doubles it (capped at an hour); a success clears it. A cooling member is only deprioritized,
+``strategy.cooldown_seconds`` (plus up to a quarter more, at random) it moves to the
+back of the order, so later requests stop paying for its errors and timeouts. When
+the cooldown ends, one request probes the member while the rest keep it last, so an
+overloaded provider sees one try rather than every request queued behind the
+cooldown. Failing again doubles the cooldown (capped at an hour). A success ends
+it, but the doubling only resets once the member has stayed healthy for as long as
+its last cooldown: a provider that answers once and then sheds load again backs
+off further instead of starting over. A cooling member is only deprioritized,
 never removed, so a request still reaches it when every other member fails too.
 
 Batch retain runs on the **first batch-capable member** in declared order (see
@@ -35,6 +40,7 @@ paths.
 """
 
 import logging
+import random
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -51,6 +57,11 @@ logger = logging.getLogger(__name__)
 # A fixed cap rather than per-member reset schedules: hourly probing finds a
 # daily quota back soon enough; schedule-aware routing is a router's job (LiteLLM).
 _MAX_COOLDOWN_SECONDS = 3600
+
+
+def _jitter() -> float:
+    """Stretch factor for a cooldown, so members and processes don't re-probe in step."""
+    return random.uniform(1.0, 1.25)
 
 
 def _should_failover(exc: BaseException) -> bool:
@@ -130,6 +141,10 @@ class MultiLLMProvider:
         self._scheduler = _WeightedRoundRobin(weights)
         self._failures: dict[int, int] = {}
         self._cooldown_until: dict[int, float] = {}
+        self._last_cooldown: dict[int, float] = {}
+        self._recovered_at: dict[int, float] = {}
+        # Members whose cooldown ended and which one request is now probing.
+        self._probing: set[int] = set()
 
         if strategy.mode == LLM_STRATEGY_METADATA:
             for route in strategy.routes or []:
@@ -156,8 +171,21 @@ class MultiLLMProvider:
             start = self._scheduler.next()
             order = [(start + i) % n for i in range(n)]
         # Cooling members go last (stable sort keeps their relative order).
-        now = time.monotonic()
-        return sorted(order, key=lambda i: self._cooldown_until.get(i, 0.0) > now)
+        return sorted(order, key=self._deferred)
+
+    def _deferred(self, idx: int) -> bool:
+        """Whether ``idx`` goes to the back of the order for a new request."""
+        if self._cooldown_until.get(idx, 0.0) > time.monotonic():
+            return True
+        # Cooldown over, last outcome a failure: one request probes, the rest wait on it.
+        return idx in self._probing
+
+    def _claim_probe(self, idx: int) -> bool:
+        """Whether this request is the one to probe ``idx`` after its cooldown."""
+        if idx in self._cooldown_until and idx not in self._probing:
+            self._probing.add(idx)
+            return True
+        return False
 
     def _cool_down(self, idx: int) -> float:
         """Record a failure of member ``idx``; return its cooldown in seconds."""
@@ -170,10 +198,21 @@ class MultiLLMProvider:
         # cooldown ended doubles it. Otherwise a burst would jump straight to the cap.
         if self._cooldown_until.get(idx, 0.0) > now:
             return self._cooldown_until[idx] - now
+        recovered_at = self._recovered_at.pop(idx, None)
+        if recovered_at is not None and now - recovered_at >= self._last_cooldown.get(idx, 0.0):
+            self._failures.pop(idx, None)
         failures = self._failures[idx] = self._failures.get(idx, 0) + 1
-        delay = min(base * 2 ** (failures - 1), _MAX_COOLDOWN_SECONDS)
+        delay = min(base * 2 ** (failures - 1) * _jitter(), _MAX_COOLDOWN_SECONDS)
         self._cooldown_until[idx] = now + delay
+        self._last_cooldown[idx] = delay
         return delay
+
+    def _recover(self, idx: int) -> bool:
+        """Record a success of member ``idx``; whether it ended a cooldown."""
+        if self._cooldown_until.pop(idx, None) is None:
+            return False
+        self._recovered_at[idx] = time.monotonic()
+        return True
 
     def member_for_metadata(self, metadata: dict[str, Any] | None) -> LLMProvider | None:
         """The member selected by a retained item's metadata, or ``None``.
@@ -193,10 +232,25 @@ class MultiLLMProvider:
         return None
 
     async def _dispatch(self, method_name: str, **kwargs: Any) -> Any:
-        last_exc: BaseException | None = None
         order = self._member_order()
+        probes: set[int] = set()
+        try:
+            return await self._try_members(method_name, order, probes, **kwargs)
+        finally:
+            self._probing -= probes
+
+    async def _try_members(
+        self,
+        method_name: str,
+        order: list[int],
+        probes: set[int],
+        **kwargs: Any,
+    ) -> Any:
+        last_exc: BaseException | None = None
         for position, idx in enumerate(order):
             member = self._members[idx]
+            if self._claim_probe(idx):
+                probes.add(idx)
             try:
                 result = await getattr(member, method_name)(**kwargs)
             except BaseException as e:  # noqa: BLE001 - re-raised unless it should fail over
@@ -216,8 +270,7 @@ class MultiLLMProvider:
                     f"; trying next member ({remaining} left)" if remaining else "; no members left",
                 )
                 continue
-            if self._failures.pop(idx, None):
-                self._cooldown_until.pop(idx, None)
+            if self._recover(idx):
                 logger.info("LLM member %d (%s/%s) recovered", idx, member.provider, member.model)
             return result
         # All members failed; surface the last error (loop ran at least once).

@@ -299,12 +299,19 @@ async def relabel_document_memories(
     # know which units actually moved, and after the UPDATE that is no longer answerable.
     # Locked in id order, the same order consolidation's source-row guard takes, so the
     # grouped UPDATEs below cannot acquire tuple locks opposite to it.
+    #
+    # FOR NO KEY UPDATE, not FOR UPDATE (#6656): the UPDATEs below only touch labels, never
+    # the key, and NO KEY UPDATE is the lock they take anyway. It still excludes
+    # consolidation's FOR SHARE / FOR UPDATE, but lets a concurrent link insert's
+    # FOR KEY SHARE through. With FOR UPDATE, two retains relabelling different documents
+    # in one transaction and then linking into each other's documents each waited on the
+    # other's relabel lock: the semantic-link insert deadlocked against itself.
     prior = await conn.fetch(
         f"""
         SELECT id, fact_type, tags, metadata, observation_scopes
         FROM {fq_table("memory_units")}
         WHERE bank_id = $1 AND document_id = $2
-        ORDER BY id FOR UPDATE
+        ORDER BY id FOR NO KEY UPDATE
         """,
         bank_id,
         document_id,
