@@ -1441,6 +1441,7 @@ class WorkerPoller:
             stage = holder.stage if holder is not None else "unknown"
             message = e.describe(task_type, stage)
             logger.error(f"Task {task.operation_id} timed out: {message}")
+            self._log_retain_outcome(task, "timed_out")
             await self._write_terminal(task, "failed", lambda: self._mark_all_failed(task, message))
             await self._notify_wall_timeout(task, message, stage)
             terminal_success = False
@@ -1546,6 +1547,7 @@ class WorkerPoller:
             # and is the first thing lost to log rotation (issue #3218).
             error_message = stuck_store + format_task_error(e)
             logger.error(f"Task {task.operation_id} failed: {error_message}", exc_info=True)
+            self._log_retain_outcome(task, "failed")
             await self._write_terminal(task, "failed", lambda: self._mark_all_failed(task, error_message))
             terminal_success = False
             if stuck_store:
@@ -1558,6 +1560,7 @@ class WorkerPoller:
             # Outside the except clauses on purpose: the work already ran, so a
             # failing 'completed' write must never be turned into 'failed'.
             if await self._write_terminal(task, "completed", lambda: self._mark_all_completed(task)):
+                self._log_retain_outcome(task, "completed")
                 terminal_success = True
 
         # Record the metric outside the executor's exception scope so a metrics
@@ -1573,6 +1576,23 @@ class WorkerPoller:
                 )
             except Exception:
                 logger.warning(f"Failed to record worker operation metric for {task.operation_id}", exc_info=True)
+
+    def _log_retain_outcome(self, task: ClaimedTask, result: str) -> None:
+        """The terminal line a retain's trace joins on.
+
+        The engine logs its own outcome only for the superseded skip, which
+        returns normally and never reaches a terminal write. Every other retain
+        ends here, so the line is written once. One id links the client's
+        dispatch, the server's timing line and this terminal line.
+        """
+        if task.task_dict.get("operation_type") not in ("retain", "file_retain"):
+            return
+        logger.info(
+            "[retain-outcome] id=%s bank=%s result=%s",
+            task.operation_id,
+            task.task_dict.get("bank_id", "-"),
+            result,
+        )
 
     async def _write_terminal(self, task: ClaimedTask, status: str, write: Callable[[], Awaitable[None]]) -> bool:
         """Run a final status write, retrying until it lands or the deadline passes.
