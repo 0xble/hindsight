@@ -568,6 +568,11 @@ async def _dedup_adjudicate(
                     prompt += build_source_instruction(language_context, sorted(source_ids))
                     prompt += build_retry_instruction(failures)
                     record_outcome(stage="consolidation_dedup", mode=language_mode, outcome="mismatch_retry")
+                    logger.warning(
+                        "generated_language_mismatch stage=consolidation_dedup mode=%s retry=1 count=%s",
+                        language_mode.value,
+                        len(failures),
+                    )
                     continue
                 elif language_mode is LanguageIntegrityMode.REJECT:
                     record_outcome(stage="consolidation_dedup", mode=language_mode, outcome="mismatch_rejected")

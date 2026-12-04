@@ -797,7 +797,10 @@ async def evaluate_language_integrity_safely(
         result = await evaluate_language_integrity(context, generated)
         for verdict in result.verdicts:
             record_outcome(stage=stage, mode=mode, outcome="output_" + verdict.status)
-            logger.info(
+            # Every verdict is counted above. Only a mismatch is worth a log line: normal
+            # outcomes fire once per generated field and were most of the server log.
+            logger.log(
+                logging.INFO if verdict.status == "mismatch" else logging.DEBUG,
                 "language_integrity stage=%s mode=%s key=%s status=%s reason=%s policy=%s sources=%s",
                 stage,
                 mode.value,
