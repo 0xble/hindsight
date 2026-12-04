@@ -4451,7 +4451,7 @@ class MemoryEngine(MemoryEngineInterface):
         strategy = task_dict.get("strategy")
 
         logger.info(
-            f"[BATCH_RETAIN_TASK] Starting background batch retain for bank_id={bank_id}, {len(contents)} items, operation_id={operation_id}"
+            "[retain-dispatch] id=%s bank=%s items=%d", operation_id or "-", bank_id, len(contents)
         )
 
         # Restore tenant_id/api_key_id from task payload so extensions
@@ -4500,7 +4500,7 @@ class MemoryEngine(MemoryEngineInterface):
                     f"[BATCH_RETAIN_TASK] No document {doc_id} in bank {bank_id} to record its uploaded file on"
                 )
 
-        logger.info(f"[BATCH_RETAIN_TASK] Completed background batch retain for bank_id={bank_id}")
+        logger.info("[BATCH_RETAIN_TASK] Completed background batch retain for bank_id=%s", bank_id)
 
     async def record_document_file(
         self,

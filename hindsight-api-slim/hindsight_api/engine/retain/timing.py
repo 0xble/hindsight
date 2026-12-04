@@ -56,6 +56,9 @@ class RetainTiming:
     documents: int = 0
     content_bytes: int = 0
     started: float = field(default_factory=time.perf_counter)
+    #: The caller's opaque id for this retain (the async operation id), so a slow or cut-off save can
+    #: be joined to its dispatch and its terminal outcome by one string.
+    request_id: str = ""
     seconds: dict[str, float] = field(default_factory=dict)
     calls: dict[str, int] = field(default_factory=dict)
 
@@ -125,14 +128,18 @@ async def timed(phase: str):
 
 
 @contextlib.asynccontextmanager
-async def retain_timing(*, bank_id: str = "", store: str = "", documents: int = 0, content_bytes: int = 0):
+async def retain_timing(
+    *, bank_id: str = "", store: str = "", documents: int = 0, content_bytes: int = 0, request_id: str = ""
+):
     """Install a fresh accumulator for one retain, and emit its breakdown on the way out.
 
     Emitted even when the retain raises: a failed retain's breakdown is the one most worth
     having, and losing it to the exception is how "it was slow, then it failed" stays
     unexplained.
     """
-    t = RetainTiming(bank_id=bank_id, store=store, documents=documents, content_bytes=content_bytes)
+    t = RetainTiming(
+        bank_id=bank_id, store=store, documents=documents, content_bytes=content_bytes, request_id=request_id
+    )
     token = _CURRENT.set(t)
     try:
         yield t
@@ -156,7 +163,8 @@ def _emit(t: RetainTiming) -> None:
 
     parts = " ".join(f"{name}={p['s']}s/{p['calls']}c/{p['pct_wall']}%" for name, p in summary["phases"].items())
     logger.info(
-        "[retain-timing] bank=%s store=%s docs=%s wall=%ss %sKB/s | %s",
+        "[retain-timing] id=%s bank=%s store=%s docs=%s wall=%ss %sKB/s | %s",
+        t.request_id or "-",
         summary["bank_id"] or "-",
         summary["store"] or "-",
         summary["documents"],
@@ -203,6 +211,8 @@ def timed_retain(fn):
             store=store,
             documents=len(contents) if contents else 0,
             content_bytes=content_bytes,
+            # The async operation id, when the worker runs this retain. Sync retains have none.
+            request_id=str(kwargs.get("operation_id") or ""),
         ):
             return await fn(self, bank_id, contents, *args, **kwargs)
 

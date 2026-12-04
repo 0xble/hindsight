@@ -18,11 +18,15 @@ and mirrors Django's ``DatabaseOperations`` architecture.
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .base import DatabaseConnection
 from .result import ResultRow
+
+# A creation-to-claim wait past this is exceptional enough to log. The drain
+# watchdog reads the same number from async_operations, so the two agree.
+CLAIM_WAIT_LOG_THRESHOLD = timedelta(minutes=10)
 
 
 class ChunkIdOwnedByAnotherBank(Exception):
@@ -1046,6 +1050,37 @@ class DataAccessOps(ABC):
         runs in the same transaction that locked them.
         """
         ...
+
+    def log_claim_waits(self, rows: list, *, claimed_at=None) -> None:
+        """Log creation-to-claim waits that are exceptional, once per claim batch.
+
+        ``rows`` are the rows the claim queries returned, which carry
+        ``created_at``. The usual queue wait is seconds, so only a wait past
+        :data:`CLAIM_WAIT_LOG_THRESHOLD` is worth a line: that is the only
+        signal that joins a slow save to the time it spent unclaimed, and
+        logging every claim would bury it. Never raises.
+        """
+        import logging
+
+        log = logging.getLogger("hindsight_api.engine.claim")
+        try:
+            from datetime import UTC, datetime
+
+            now = claimed_at or datetime.now(UTC)
+            slow = []
+            for row in rows:
+                created = row["created_at"]
+                if created is None:
+                    continue
+                if created.tzinfo is None:
+                    created = created.replace(tzinfo=UTC)
+                wait = (now - created).total_seconds()
+                if wait >= CLAIM_WAIT_LOG_THRESHOLD.total_seconds():
+                    slow.append((str(row["operation_id"]), row["operation_type"], round(wait)))
+            if slow:
+                log.warning("claim wait >=%s: %s", CLAIM_WAIT_LOG_THRESHOLD, slow)
+        except Exception:
+            log.debug("claim wait not logged", exc_info=True)
 
     # -- Shared helpers (concrete) -----------------------------------------
 
