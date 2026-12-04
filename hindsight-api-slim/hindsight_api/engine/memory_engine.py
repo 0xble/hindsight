@@ -4640,9 +4640,7 @@ class MemoryEngine(MemoryEngineInterface):
         operation_id = task_dict.get("operation_id")  # For batch API crash recovery
         strategy = task_dict.get("strategy")
 
-        logger.info(
-            "[retain-dispatch] id=%s bank=%s items=%d", operation_id or "-", bank_id, len(contents)
-        )
+        logger.info("[retain-dispatch] id=%s bank=%s items=%d", operation_id or "-", bank_id, len(contents))
 
         # Restore tenant_id/api_key_id from task payload so extensions
         # (e.g., operation validators) can attribute the operation correctly.
@@ -4672,7 +4670,9 @@ class MemoryEngine(MemoryEngineInterface):
                 # stored memories, like the orchestrator's stale skip) have nothing to report.
                 logger.info(
                     "[retain-outcome] id=%s bank=%s result=superseded by=%s",
-                    operation_id or "-", bank_id, newer,
+                    operation_id or "-",
+                    bank_id,
+                    newer,
                 )
                 return
         await self.retain_batch_async(
