@@ -1586,9 +1586,7 @@ class WorkerPoller:
         request id; the child id joins to the timing line and disambiguates
         children of a split request. Read folded peers as well as the primary.
         """
-        if task.task_dict.get("operation_type") not in ("retain", "file_retain") or not logger.isEnabledFor(
-            logging.INFO
-        ):
+        if task.task_dict.get("operation_type") != "retain" or not logger.isEnabledFor(logging.INFO):
             return
         table = fq_table("async_operations", task.schema)
         ids = task.all_operation_ids
@@ -1608,7 +1606,9 @@ class WorkerPoller:
                             result = "superseded"
                         logger.info(
                             "[retain-outcome] id=%s op=%s bank=%s result=%s",
-                            metadata.get("parent_operation_id") or row["operation_id"],
+                            metadata.get("parent_operation_id")
+                            or metadata.get("file_operation_id")
+                            or row["operation_id"],
                             row["operation_id"],
                             row["bank_id"],
                             result,

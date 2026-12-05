@@ -22,13 +22,30 @@ class _Row(dict):
 
 
 def test_timing_line_carries_the_request_id(caplog):
-    t = timing.RetainTiming(bank_id="b", request_id="op-1")
+    t = timing.RetainTiming(bank_id="b", request_id="parent-1", operation_id="child-1")
     t.add("embed", 0.1)
     with caplog.at_level(logging.INFO, logger="hindsight_api.engine.retain.timing"):
         timing._emit(t)
     line = next(r for r in caplog.records if "[retain-timing]" in r.getMessage())
-    assert "id=op-1" in line.getMessage()
+    assert "id=parent-1 op=child-1" in line.getMessage()
     assert "bank=b" in line.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_timed_retain_names_the_client_id_and_the_child(caplog):
+    class Engine:
+        @timing.timed_retain
+        async def retain_batch_async(self, bank_id, contents, *, operation_id=None):
+            timing.record("embed", 0.01)
+
+    with caplog.at_level(logging.INFO, logger="hindsight_api.engine.retain.timing"):
+        with timing.request_scope("parent-1"):
+            await Engine().retain_batch_async("b", [{"content": "x"}], operation_id="child-1")
+        await Engine().retain_batch_async("b", [{"content": "x"}], operation_id="child-2")
+    lines = [r.getMessage() for r in caplog.records if "[retain-timing]" in r.getMessage()]
+    assert "id=parent-1 op=child-1" in lines[0]
+    # Outside a worker scope the operation id is all there is, and it stands in for the request id.
+    assert "id=child-2 op=child-2" in lines[1]
 
 
 def test_timing_line_marks_a_missing_id(caplog):
@@ -91,3 +108,56 @@ async def test_poller_logs_committed_retain_outcomes_with_request_ids(caplog):
         "[retain-outcome] id=r1 op=primary bank=brianle result=failed",
         "[retain-outcome] id=r2 op=peer bank=brianle result=superseded",
     ]
+
+
+@pytest.mark.asyncio
+async def test_poller_traces_a_file_retain_under_the_upload_id(caplog):
+    from hindsight_api.worker.poller import ClaimedTask, WorkerPoller
+
+    rows = [
+        dict(
+            operation_id="retain-child",
+            bank_id="brianle",
+            status="completed",
+            result_metadata={"document_id": "d", "file_operation_id": "upload-1"},
+        )
+    ]
+
+    @asynccontextmanager
+    async def acquire():
+        yield SimpleNamespace(fetch=AsyncMock(return_value=rows), parse_json=lambda row: row)
+
+    task = ClaimedTask("retain-child", {"operation_type": "retain"}, None)
+    worker = WorkerPoller(Mock(acquire=acquire), "test-worker", AsyncMock())
+    with caplog.at_level(logging.INFO, logger="hindsight_api.worker.poller"):
+        await worker._log_retain_outcomes(task)
+    assert [r.getMessage() for r in caplog.records if "[retain-outcome]" in r.getMessage()] == [
+        "[retain-outcome] id=upload-1 op=retain-child bank=brianle result=completed"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_dispatch_line_names_the_client_id_and_the_child(caplog):
+    from hindsight_api.engine.memory_engine import MemoryEngine
+
+    seen = {}
+
+    async def retain_batch_async(**kwargs):
+        seen["request_id"] = timing._REQUEST_ID.get()
+        seen["operation_id"] = kwargs["operation_id"]
+
+    engine = MemoryEngine.__new__(MemoryEngine)
+    engine.retain_batch_async = retain_batch_async
+    engine._supersede_by_newer_retain_of_same_document = AsyncMock(return_value=None)
+    engine._build_retain_outbox_callback_factory = Mock(return_value=None)
+    task = {
+        "bank_id": "brianle",
+        "operation_id": "child-1",
+        "_request_id": "parent-1",
+        "contents": [{"content": "x", "update_mode": "append"}],
+    }
+    with caplog.at_level(logging.INFO, logger="hindsight_api.engine.memory_engine"):
+        await engine._handle_batch_retain(task)
+    assert seen == {"request_id": "parent-1", "operation_id": "child-1"}
+    line = next(r.getMessage() for r in caplog.records if "[retain-dispatch]" in r.getMessage())
+    assert line == "[retain-dispatch] id=parent-1 op=child-1 bank=brianle items=1"
