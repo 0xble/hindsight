@@ -324,6 +324,7 @@
     "opsPending": "待处理",
     "opsFailed": "失败",
     "opsCancelled": "已取消",
+    "opsSkipped": "已跳过",
     "chartValueLabel": "单值",
     "relativeTimeNever": "从未",
     "relativeTimeJustNow": "刚刚",

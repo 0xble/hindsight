@@ -1184,7 +1184,7 @@ class HindsightMemoryProvider(MemoryProvider):
                 logger.debug("Hindsight retain op status check failed for %s: %s", op_id, exc)
                 break
             status = str(getattr(resp, "status", "") or "").lower()
-            if status in {"completed", "cancelled"}:
+            if status in {"completed", "cancelled", "skipped"}:
                 settled.append((bank_id, op_id))
             elif status == "failed":
                 settled.append((bank_id, op_id))

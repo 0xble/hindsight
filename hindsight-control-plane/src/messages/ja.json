@@ -324,6 +324,7 @@
     "opsPending": "保留中",
     "opsFailed": "失敗",
     "opsCancelled": "キャンセル済み",
+    "opsSkipped": "スキップ",
     "chartValueLabel": "値",
     "relativeTimeNever": "なし",
     "relativeTimeJustNow": "たった今",

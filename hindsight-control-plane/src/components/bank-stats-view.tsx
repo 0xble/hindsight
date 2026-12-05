@@ -434,13 +434,21 @@ export function InlineStat({
   );
 }
 
-const OPS_STATUS_ORDER = ["completed", "processing", "pending", "failed", "cancelled"] as const;
+const OPS_STATUS_ORDER = [
+  "completed",
+  "processing",
+  "pending",
+  "failed",
+  "cancelled",
+  "skipped",
+] as const;
 const OPS_STATUS_COLORS: Record<string, string> = {
   completed: "#10b981", // emerald-500
   processing: "#3b82f6", // blue-500
   pending: "#f59e0b", // amber-500
   failed: "#ef4444", // red-500
   cancelled: "#6b7280", // gray-500
+  skipped: "#9ca3af", // gray-400
 };
 const OPS_STATUS_LABELS: Record<string, string> = {
   completed: "completed",
@@ -448,6 +456,7 @@ const OPS_STATUS_LABELS: Record<string, string> = {
   pending: "pending",
   failed: "failed",
   cancelled: "cancelled",
+  skipped: "skipped",
 };
 
 interface OpsStatusEntry {
@@ -465,6 +474,7 @@ function OperationsCard({ byStatus }: { byStatus: Record<string, number> }) {
     pending: t("opsPending"),
     failed: t("opsFailed"),
     cancelled: t("opsCancelled"),
+    skipped: t("opsSkipped"),
   };
   const entries: OpsStatusEntry[] = OPS_STATUS_ORDER.map((s) => ({
     status: s,
