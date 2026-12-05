@@ -230,7 +230,7 @@ function pagesPath(sub: string, legacy = false): string {
     : `/knowledge-base/pages${sub}`;
 }
 
-const TERMINAL = new Set(["completed", "failed", "cancelled", "error"]);
+const TERMINAL = new Set(["completed", "failed", "cancelled", "skipped", "error"]);
 
 /** Default cap on concurrent retain-related requests; configurable via `maxParallelRetains`. */
 /**
@@ -819,7 +819,7 @@ export class HindsightClient {
           const st = (((await r.json()) as { status?: string }).status || "").toLowerCase();
           if (TERMINAL.has(st)) {
             pending.delete(id);
-            if (st !== "completed") failed++;
+            if (st !== "completed" && st !== "skipped") failed++;
           }
         } catch {
           /* transient — retry next cycle */

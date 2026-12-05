@@ -88,17 +88,15 @@ def _refresh_operation_cleanup_routine(*, skipped: bool) -> None:
 def _pg_set_status_constraint_and_cleanup(*, skipped: bool) -> None:
     schema = _pg_schema_prefix()
     extra = ", 'skipped'" if skipped else ""
-    # Replace the check atomically. A downgrade with skipped rows fails rather
-    # than changing history. Build the replacement index before dropping the old
-    # one so cleanup remains indexed through a long build or interrupted retry.
-    op.execute(
-        f"ALTER TABLE {schema}async_operations DROP CONSTRAINT async_operations_status_check, "
-        f"ADD CONSTRAINT async_operations_status_check "
-        f"CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled'{extra}))"
-    )
     index = "idx_async_operations_terminal_cleanup"
     new_index = index + ("_v2" if skipped else "")
     old_index = index + ("" if skipped else "_v2")
+    # Concurrent index work needs autocommit, which commits the surrounding
+    # migration transaction. Do it first so the status check, the cleanup
+    # routine and the alembic_version row still commit together afterwards:
+    # an interrupted index build leaves this revision unapplied and every step
+    # here is safe to rerun. Build the replacement before dropping the old one
+    # so cleanup stays indexed throughout.
     with op.get_context().autocommit_block():
         # CONCURRENTLY can leave an invalid index after an interrupted build.
         op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {schema}{new_index}")
@@ -107,6 +105,13 @@ def _pg_set_status_constraint_and_cleanup(*, skipped: bool) -> None:
             f"WHERE status IN ('completed', 'failed', 'cancelled'{extra})"
         )
         op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {schema}{old_index}")
+    # Replace the check in one statement. A downgrade with skipped rows fails
+    # rather than changing history.
+    op.execute(
+        f"ALTER TABLE {schema}async_operations DROP CONSTRAINT async_operations_status_check, "
+        f"ADD CONSTRAINT async_operations_status_check "
+        f"CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled'{extra}))"
+    )
     _refresh_operation_cleanup_routine(skipped=skipped)
 
 
@@ -118,22 +123,42 @@ def _pg_downgrade() -> None:
     _pg_set_status_constraint_and_cleanup(skipped=False)
 
 
-def _oracle_upgrade() -> None:
-    op.execute(
-        "ALTER TABLE async_operations ADD CONSTRAINT chk_ao_status_v2 "
-        "CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled', 'skipped'))"
+# Oracle DDL commits implicitly, so a failure between two statements leaves the
+# first applied while the revision stays unapplied. Each step therefore
+# tolerates the state its own earlier run left behind, and a rerun finishes.
+_ORA_NAME_IN_USE = -2264
+_ORA_NO_SUCH_CONSTRAINT = -2443
+
+
+def _oracle_ddl(sql: str, *, tolerate: int) -> None:
+    block = (
+        "BEGIN "
+        "EXECUTE IMMEDIATE :stmt; "
+        "EXCEPTION WHEN OTHERS THEN "
+        f"IF SQLCODE = {tolerate} THEN NULL; ELSE RAISE; END IF; "
+        "END;"
     )
-    op.execute("ALTER TABLE async_operations DROP CONSTRAINT chk_ao_status")
+    op.get_bind().exec_driver_sql(block, {"stmt": sql})
+
+
+def _oracle_upgrade() -> None:
+    _oracle_ddl(
+        "ALTER TABLE async_operations ADD CONSTRAINT chk_ao_status_v2 "
+        "CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled', 'skipped'))",
+        tolerate=_ORA_NAME_IN_USE,
+    )
+    _oracle_ddl("ALTER TABLE async_operations DROP CONSTRAINT chk_ao_status", tolerate=_ORA_NO_SUCH_CONSTRAINT)
 
 
 def _oracle_downgrade() -> None:
-    # Oracle DDL commits implicitly. Validate the narrower constraint before
-    # dropping the wider one so skipped rows reject downgrade non-destructively.
-    op.execute(
+    # Validate the narrower constraint before dropping the wider one so skipped
+    # rows reject the downgrade without changing anything.
+    _oracle_ddl(
         "ALTER TABLE async_operations ADD CONSTRAINT chk_ao_status "
-        "CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled'))"
+        "CHECK (status IN ('pending', 'processing', 'completed', 'failed', 'cancelled'))",
+        tolerate=_ORA_NAME_IN_USE,
     )
-    op.execute("ALTER TABLE async_operations DROP CONSTRAINT chk_ao_status_v2")
+    _oracle_ddl("ALTER TABLE async_operations DROP CONSTRAINT chk_ao_status_v2", tolerate=_ORA_NO_SUCH_CONSTRAINT)
 
 
 def upgrade() -> None:

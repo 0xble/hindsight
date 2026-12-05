@@ -84,6 +84,15 @@ describe("exportBank mapping", () => {
 
     await expect(client.exportBank("my-bank", { pollIntervalMs: 0 })).rejects.toThrow("disk full");
   });
+
+  test.each(["cancelled", "skipped"])("a %s export operation ends the wait", async (status) => {
+    mockedStatus.mockResolvedValue({ data: { status, error_message: "stopped" } } as any);
+
+    await expect(client.exportBank("my-bank", { pollIntervalMs: 0 })).rejects.toThrow(
+      `${status}: stopped`
+    );
+    expect(mockedStatus).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("signed export archive downloads", () => {
