@@ -4640,8 +4640,14 @@ class MemoryEngine(MemoryEngineInterface):
         operation_id = task_dict.get("operation_id")  # For batch API crash recovery
         strategy = task_dict.get("strategy")
 
+        # The id the client holds: the parent of a split batch, or the file upload this retain finishes.
+        request_id = task_dict.get("_request_id") or operation_id
         logger.info(
-            f"[BATCH_RETAIN_TASK] Starting background batch retain for bank_id={bank_id}, {len(contents)} items, operation_id={operation_id}"
+            "[retain-dispatch] id=%s op=%s bank=%s items=%d",
+            request_id or "-",
+            operation_id or "-",
+            bank_id,
+            len(contents),
         )
 
         # Restore tenant_id/api_key_id from task payload so extensions
@@ -4671,26 +4677,30 @@ class MemoryEngine(MemoryEngineInterface):
                 # so the retain's validator hooks and its retain.completed event (written only with
                 # stored memories, like the orchestrator's stale skip) have nothing to report.
                 logger.info(
-                    f"[BATCH_RETAIN_TASK] Skipping retain {operation_id} for bank_id={bank_id}: "
-                    f"retain {newer}, sent after it, already replaced the document"
+                    "[retain-skip] id=%s op=%s bank=%s superseded_by=%s",
+                    request_id or "-",
+                    operation_id or "-",
+                    bank_id,
+                    newer,
                 )
                 return
-        await self.retain_batch_async(
-            bank_id=bank_id,
-            contents=contents,
-            document_tags=document_tags,
-            request_context=context,
-            operation_id=operation_id,
-            strategy=strategy,
-            # Present when the claim folded other queued retains for this
-            # document into this task; drives one post-retain hook per member.
-            fold_members=FoldMemberRef.list_from_payload(task_dict.get("_fold_members")),
-            outbox_callback_factory=self._build_retain_outbox_callback_factory(
+        with _retain_timing_mod.request_scope(request_id):
+            await self.retain_batch_async(
                 bank_id=bank_id,
+                contents=contents,
+                document_tags=document_tags,
+                request_context=context,
                 operation_id=operation_id,
-                schema=_current_schema.get(),
-            ),
-        )
+                strategy=strategy,
+                # Present when the claim folded other queued retains for this
+                # document into this task; drives one post-retain hook per member.
+                fold_members=FoldMemberRef.list_from_payload(task_dict.get("_fold_members")),
+                outbox_callback_factory=self._build_retain_outbox_callback_factory(
+                    bank_id=bank_id,
+                    operation_id=operation_id,
+                    schema=_current_schema.get(),
+                ),
+            )
 
         # If this retain was triggered by file conversion, update document with file metadata
         file_metadata = task_dict.get("_file_metadata")
@@ -4707,7 +4717,7 @@ class MemoryEngine(MemoryEngineInterface):
                     f"[BATCH_RETAIN_TASK] No document {doc_id} in bank {bank_id} to record its uploaded file on"
                 )
 
-        logger.info(f"[BATCH_RETAIN_TASK] Completed background batch retain for bank_id={bank_id}")
+        logger.info("[BATCH_RETAIN_TASK] Completed background batch retain for bank_id=%s", bank_id)
 
     async def record_document_file(
         self,
@@ -4882,6 +4892,9 @@ class MemoryEngine(MemoryEngineInterface):
             "bank_id": bank_id,
             **retain_task_payload,
         }
+        if operation_id:
+            # The client holds the upload's id, not this retain's, so trace it under that.
+            full_retain_payload["_request_id"] = str(operation_id)
         payload_json = json.dumps(full_retain_payload, default=_json_default)
 
         backend = await self._get_backend()
@@ -4899,7 +4912,13 @@ class MemoryEngine(MemoryEngineInterface):
                     "retain",
                     # Same document_id/filename as the conversion, so the operations
                     # list ties this retain back to the upload it finishes (#5310).
-                    json.dumps({"document_id": document_id, "original_filename": task_dict["original_filename"]}),
+                    json.dumps(
+                        {
+                            "document_id": document_id,
+                            "original_filename": task_dict["original_filename"],
+                            **({"file_operation_id": str(operation_id)} if operation_id else {}),
+                        }
+                    ),
                     "pending",
                     payload_json,
                     # A converted file always retains into exactly one document,
@@ -25005,6 +25024,8 @@ class MemoryEngine(MemoryEngineInterface):
                             "type": "batch_retain",
                             "operation_id": str(child_operation_id),
                             "bank_id": bank_id,
+                            # The id returned to the client, so the worker's lines name it too.
+                            "_request_id": str(parent_operation_id),
                             **task_payload,
                         }
 
@@ -25048,6 +25069,13 @@ class MemoryEngine(MemoryEngineInterface):
             await self._apply_default_bank_template(bank_id, request_context)
 
         logger.info(f"Created parent operation {parent_operation_id} with {len(sub_batches)} child sub-batch(es)")
+        for payload in deferred_child_payloads:
+            logger.info(
+                "[retain-enqueue] id=%s op=%s bank=%s",
+                parent_operation_id,
+                payload["operation_id"],
+                bank_id,
+            )
 
         # Notify the task backend after commit. For BrokerTaskBackend /
         # WorkerTaskBackend in production this is a no-op because task_payload
