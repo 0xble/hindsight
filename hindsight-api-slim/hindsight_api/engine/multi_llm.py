@@ -183,11 +183,17 @@ class MultiLLMProvider:
         return 1 if self._cooldown_until.get(idx, 0.0) > time.monotonic() else 0
 
     def _claim_probe(self, idx: int) -> bool:
-        """Whether this request is the one to probe ``idx`` after its cooldown."""
-        if idx in self._cooldown_until and idx not in self._probing:
-            self._probing.add(idx)
-            return True
-        return False
+        """Whether this request is the one to probe ``idx`` after its cooldown.
+
+        Only an expired cooldown has a probe to claim. A last-resort try of a member
+        still cooling is not the probe, so it must not hold the slot and push the
+        member behind the others once its cooldown does end.
+        """
+        until = self._cooldown_until.get(idx)
+        if until is None or until > time.monotonic() or idx in self._probing:
+            return False
+        self._probing.add(idx)
+        return True
 
     def _cool_down(self, idx: int) -> float:
         """Record a failure of member ``idx``; return its cooldown in seconds."""
