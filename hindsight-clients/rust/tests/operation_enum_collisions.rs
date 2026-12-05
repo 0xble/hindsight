@@ -9,6 +9,7 @@ fn operation_and_curation_statuses_keep_their_own_wire_values() {
         "completed",
         "failed",
         "cancelled",
+        "skipped",
         "not_found",
     ] {
         let response: types::OperationStatusResponse = serde_json::from_value(json!({

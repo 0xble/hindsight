@@ -189,6 +189,7 @@ fn get(
                     Status::Processing => ui::gradient_mid("processing"),
                     Status::Failed => ui::gradient_end("failed"),
                     Status::Cancelled => ui::dim("cancelled"),
+                    Status::Skipped => ui::dim("skipped"),
                     Status::NotFound => ui::gradient_end("not_found"),
                 };
 

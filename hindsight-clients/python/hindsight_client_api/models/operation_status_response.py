@@ -51,8 +51,8 @@ class OperationStatusResponse(BaseModel):
     @field_validator('status')
     def status_validate_enum(cls, value):
         """Validates the enum"""
-        if value not in set(['pending', 'processing', 'completed', 'failed', 'cancelled', 'not_found']):
-            raise ValueError("must be one of enum values ('pending', 'processing', 'completed', 'failed', 'cancelled', 'not_found')")
+        if value not in set(['pending', 'processing', 'completed', 'failed', 'cancelled', 'skipped', 'not_found']):
+            raise ValueError("must be one of enum values ('pending', 'processing', 'completed', 'failed', 'cancelled', 'skipped', 'not_found')")
         return value
 
     model_config = ConfigDict(

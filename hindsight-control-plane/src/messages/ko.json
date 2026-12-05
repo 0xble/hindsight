@@ -324,6 +324,7 @@
     "opsPending": "대기 중",
     "opsFailed": "실패",
     "opsCancelled": "취소됨",
+    "opsSkipped": "건너뜀",
     "chartValueLabel": "값",
     "relativeTimeNever": "없음",
     "relativeTimeJustNow": "방금",

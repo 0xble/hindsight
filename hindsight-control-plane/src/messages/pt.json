@@ -324,6 +324,7 @@
     "opsPending": "pendentes",
     "opsFailed": "com falha",
     "opsCancelled": "canceladas",
+    "opsSkipped": "ignoradas",
     "chartValueLabel": "Valor",
     "relativeTimeNever": "Nunca",
     "relativeTimeJustNow": "agora mesmo",

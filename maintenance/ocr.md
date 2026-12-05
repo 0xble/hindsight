@@ -117,6 +117,11 @@ Retain its real worker, original-byte readback and observation-lineage assertion
   deterministic evidence exclusions without parsing error prose. Retries clear
   stale terminal details, and generated clients accept both supported detail types,
   including raw dictionary and JSON Pydantic validation nested in operation responses.
+- **Image skips:** Exhausted empty extraction or OCR with no meaningful text or
+  excessive uncertainty on image inputs records terminal `skipped` with
+  `failure_class=no_text_image`. Provider refusals and non-image conversion
+  failures remain actionable. Skipped jobs are retained for the operation
+  retention window and cannot be retried in place.
 - **Metadata fixture ownership:** The PostgreSQL operation-metadata fixture patches
   `engine/schema.py`, the released `fq_table` resolver, so its temporary table
   receives the native updates. Preserve metadata, rollback and terminal-state

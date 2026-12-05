@@ -3234,7 +3234,9 @@ class Hindsight:
                 raise TimeoutError(timeout_message) from None
             if status.status == "completed":
                 break
-            if status.status in ("failed", "cancelled"):
+            # Every non-completed terminal status ends the wait: an export that
+            # ended without an archive will not produce one by polling longer.
+            if status.status in ("failed", "cancelled", "skipped"):
                 raise RuntimeError(f"Export operation {operation_id} {status.status}: {status.error_message}")
             # Sleeping out a budget that can't fit another poll just burns the
             # remainder, and on a coarse clock (Windows wakes up to ~16ms early)

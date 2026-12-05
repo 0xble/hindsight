@@ -152,7 +152,7 @@ class PostgreSQLOps(DataAccessOps):
                   FROM {table} child
                   WHERE child.bank_id = parent.bank_id
                     AND child.result_metadata->>'parent_operation_id' = parent.operation_id::text
-                    AND child.status NOT IN ('completed', 'failed')
+                    AND child.status NOT IN ('completed', 'failed', 'skipped')
               )
             """
         )
@@ -1585,7 +1585,7 @@ class PostgreSQLOps(DataAccessOps):
             f"""
             SELECT candidate_operation.operation_id
             FROM {table} candidate_operation
-            WHERE candidate_operation.status IN ('completed', 'failed', 'cancelled')
+            WHERE candidate_operation.status IN ('completed', 'failed', 'cancelled', 'skipped')
               AND candidate_operation.updated_at < $1
               AND (
                   candidate_operation.status = 'cancelled'
@@ -1645,7 +1645,7 @@ class PostgreSQLOps(DataAccessOps):
             f"""
             DELETE FROM {table}
             WHERE operation_id = ANY($1)
-              AND status IN ('completed', 'failed', 'cancelled')
+              AND status IN ('completed', 'failed', 'cancelled', 'skipped')
               AND updated_at < $2
             RETURNING operation_id
             """,

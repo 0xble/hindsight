@@ -138,6 +138,7 @@ const STATUS_FILTER_VALUES = [
   "completed",
   "failed",
   "cancelled",
+  "skipped",
 ] as const;
 
 // The five job calls, from the memory-bank API or the knowledge-bank one: the same job table and
@@ -300,7 +301,7 @@ export function BankOperationsView({
       );
     }
 
-    if (status === "cancelled") {
+    if (status === "cancelled" || status === "skipped") {
       return (
         <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-gray-500/10 text-gray-600 dark:text-gray-400 border border-gray-500/20">
           <Ban className="w-3 h-3" />
@@ -600,7 +601,10 @@ export function BankOperationsView({
         (op) =>
           prev[op.id] &&
           prev[op.id] !== op.status &&
-          (op.status === "completed" || op.status === "failed" || op.status === "cancelled")
+          (op.status === "completed" ||
+            op.status === "failed" ||
+            op.status === "cancelled" ||
+            op.status === "skipped")
       )
       .map((op) => op.id);
     prevStatusRef.current = Object.fromEntries(operations.map((op) => [op.id, op.status]));
@@ -787,7 +791,8 @@ export function BankOperationsView({
                         )}
                         {(op.status === "failed" ||
                           op.status === "cancelled" ||
-                          op.status === "completed") && (
+                          op.status === "completed" ||
+                          op.status === "skipped") && (
                           <Button
                             variant="ghost"
                             size="sm"
@@ -963,6 +968,7 @@ export function BankOperationsView({
                     selectedOperation.status === "failed" ||
                     selectedOperation.status === "cancelled" ||
                     selectedOperation.status === "completed" ||
+                    selectedOperation.status === "skipped" ||
                     selectedOperation.result_metadata?.document_id) && (
                     <div className="flex flex-wrap gap-2">
                       {(selectedOperation.status === "pending" ||
@@ -1002,7 +1008,8 @@ export function BankOperationsView({
                       )}
                       {(selectedOperation.status === "failed" ||
                         selectedOperation.status === "cancelled" ||
-                        selectedOperation.status === "completed") && (
+                        selectedOperation.status === "completed" ||
+                        selectedOperation.status === "skipped") && (
                         <Button
                           variant="outline"
                           size="sm"

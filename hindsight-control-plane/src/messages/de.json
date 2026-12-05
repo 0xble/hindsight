@@ -324,6 +324,7 @@
     "opsPending": "ausstehend",
     "opsFailed": "fehlgeschlagen",
     "opsCancelled": "abgebrochen",
+    "opsSkipped": "übersprungen",
     "chartValueLabel": "Wert",
     "relativeTimeNever": "Nie",
     "relativeTimeJustNow": "gerade eben",

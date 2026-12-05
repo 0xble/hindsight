@@ -164,7 +164,7 @@ async function settleOps(
   );
   const failedOps = ops.filter((_, i) => LOST_OP_STATUSES.has(statuses[i]));
   const lost = failedOps.length > 0;
-  const open = ops.filter((_, i) => !["completed", "not_found"].includes(statuses[i]));
+  const open = ops.filter((_, i) => !["completed", "skipped", "not_found"].includes(statuses[i]));
   // Only a confirmed terminal failure changes identity. Persist the new salt on
   // the same cursor claim so an ambiguous transport retry reuses it unchanged.
   const recoveryId = lost

@@ -45,8 +45,8 @@ class FileConvertRetainOperationDetails(BaseModel):
     @field_validator('failure_class')
     def failure_class_validate_enum(cls, value):
         """Validates the enum"""
-        if value not in set(['low_quality_ocr', 'no_extractable_text']):
-            raise ValueError("must be one of enum values ('low_quality_ocr', 'no_extractable_text')")
+        if value not in set(['low_quality_ocr', 'no_extractable_text', 'no_text_image']):
+            raise ValueError("must be one of enum values ('low_quality_ocr', 'no_extractable_text', 'no_text_image')")
         return value
 
     @field_validator('failure_reason')
