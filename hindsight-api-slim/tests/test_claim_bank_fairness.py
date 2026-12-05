@@ -392,3 +392,33 @@ async def test_rotation_does_not_break_document_serialization(pool, backend, cle
 
     assert _ids(claimed) == [str(free)]
     assert str(blocked) not in _ids(claimed)
+
+
+@pytest.mark.asyncio
+async def test_claim_rows_carry_created_at_so_long_waits_are_logged(pool, backend, clean_operations, caplog):
+    """Every claim tier returns ``created_at``, which the claim-wait warning reads (#6656).
+
+    Without it the warning silently logs nothing, so a save that sat unclaimed
+    for an hour looks the same as one claimed at once.
+    """
+    import logging
+
+    from hindsight_api.engine.db.ops import CLAIM_WAIT_LOG_THRESHOLD
+
+    bulk, quiet = sorted([await _make_bank(pool), await _make_bank(pool)])
+    stale = CLAIM_WAIT_LOG_THRESHOLD.total_seconds() + 60
+    waited = await _insert_op(pool, bulk, age_seconds=stale)
+    consolidation = await _insert_op(pool, quiet, op_type="consolidation", age_seconds=stale)
+    reserved = await _insert_op(pool, quiet, op_type="file_convert_retain", age_seconds=stale)
+    fresh = await _insert_op(pool, quiet, age_seconds=1)
+
+    with caplog.at_level(logging.WARNING, logger="hindsight_api.engine.claim"):
+        claimed = await _claim(backend, shared=10, reserved={"file_convert_retain": 1}, cursor=bulk)
+
+    assert {str(waited), str(consolidation), str(reserved), str(fresh)} <= set(_ids(claimed))
+    assert all(row["created_at"] is not None for row in claimed.rows)
+    lines = [r.getMessage() for r in caplog.records if "claim wait" in r.getMessage()]
+    assert len(lines) == 1
+    for op in (waited, consolidation, reserved):
+        assert str(op) in lines[0]
+    assert str(fresh) not in lines[0]
