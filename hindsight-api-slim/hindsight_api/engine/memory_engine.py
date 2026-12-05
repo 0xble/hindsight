@@ -166,7 +166,7 @@ from .operation_metadata import (
     RetainOutcomeMetadata,
 )
 from .parsers.base import NoExtractableContentError
-from .parsers.ocr_quality import LowQualityOcrError, is_image_input
+from .parsers.ocr_quality import LowQualityOcrError, OcrQualityReason, is_image_input
 from .parsers.transport import is_retryable_file_transport_error
 from .sql import SQLDialect, create_sql_dialect
 from .sql.postgresql import page_bm25_arm
@@ -2437,8 +2437,7 @@ def _summarize_refresh_tool_calls(
     return summaries
 
 
-# An image that holds no readable text is not a broken import. Callers that
-# treat failures as actionable read this class and leave it out of the count.
+# An image that holds no readable text is not a broken import.
 _IMAGE_NO_TEXT_FAILURE_CLASS = "no_text_image"
 
 
@@ -2463,7 +2462,12 @@ def _file_convert_failure_metadata(error: BaseException, *, image: bool = False)
             return metadata
         if isinstance(current, LowQualityOcrError):
             return {
-                "failure_class": _IMAGE_NO_TEXT_FAILURE_CLASS if image else "low_quality_ocr",
+                "failure_class": (
+                    _IMAGE_NO_TEXT_FAILURE_CLASS
+                    if image
+                    and current.reason in {OcrQualityReason.NO_MEANINGFUL_TEXT, OcrQualityReason.EXCESSIVE_UNCERTAINTY}
+                    else "low_quality_ocr"
+                ),
                 "failure_reason": current.reason.value,
             }
         current = current.__cause__ or current.__context__
@@ -4609,7 +4613,7 @@ class MemoryEngine(MemoryEngineInterface):
         rows = await conn.fetch(
             f"""SELECT result_metadata FROM {table}
                 WHERE operation_type IN ('export_documents', 'export_bank')
-                  AND status IN ('completed', 'failed', 'cancelled')
+                  AND status IN ('completed', 'failed', 'cancelled', 'skipped')
                   AND updated_at < $1
                 ORDER BY updated_at, operation_id
                 LIMIT $2""",
@@ -5477,6 +5481,21 @@ class MemoryEngine(MemoryEngineInterface):
                     # Checked after the embedding-model mismatch: the re-embed guard's refusal also
                     # says "writes are shed", but it has its own delay and must never hit the cap.
                     raise
+                image = task_type == "file_convert_retain" and is_image_input(
+                    task_dict.get("original_filename", ""), task_dict.get("content_type")
+                )
+                failure_metadata = _file_convert_failure_metadata(e, image=True) if image else {}
+                if (
+                    operation_id
+                    and failure_metadata.get("failure_class") == _IMAGE_NO_TEXT_FAILURE_CLASS
+                    and not is_retryable_file_transport_error(e)
+                ):
+                    await self._mark_operation_unsuccessful(
+                        operation_id, None, status="skipped", result_metadata=failure_metadata
+                    )
+                    audit_entry.response = {"status": "skipped", "operation_id": operation_id}
+                    return
+
                 # exc_info, not a bare print_exc(): the traceback is the only pointer
                 # to the offending call site, and under production log volume the
                 # stderr copy is unattributed and rotates away first (issue #3218).
@@ -5491,22 +5510,12 @@ class MemoryEngine(MemoryEngineInterface):
                 ):
                     # Deterministic parser/admission errors remain terminal. OCR
                     # transport errors use the normal worker retry cap/backoff.
-                    # Stable metadata distinguishes evidence exclusions from
-                    # parser failures without parsing prose.
-                    # Non-retryable: mark as failed immediately.
-                    # Conversion failures won't improve on retry (missing OCR, corrupted file, etc.),
-                    # and neither does a knowledge file that cannot be split (MediaError is a ValueError).
-
-                    logger.error(f"Not retrying task {task_type} (non-retryable), marking as failed")
                     if operation_id:
-                        image = task_type == "file_convert_retain" and is_image_input(
-                            task_dict.get("original_filename", ""), task_dict.get("content_type")
-                        )
                         await self._mark_operation_failed(
                             operation_id,
                             error_message,
                             error_traceback,
-                            result_metadata=_file_convert_failure_metadata(e, image=image),
+                            result_metadata=_file_convert_failure_metadata(e),
                         )
                 elif _is_non_retryable_task_error(e):
                     # Non-retryable: deterministic task failures (integrity violations,
@@ -6022,21 +6031,23 @@ class MemoryEngine(MemoryEngineInterface):
         *,
         result_metadata: dict[str, Any] | None = None,
     ):
-        """Mark a live operation failed and merge any stable terminal metadata.
+        """Mark a live operation failed and preserve the diagnostic traceback."""
+        full_error = f"{error_message}\n\nTraceback:\n{error_traceback}"
+        await self._mark_operation_unsuccessful(
+            operation_id, full_error[:5000], status="failed", result_metadata=result_metadata
+        )
 
-        Also checks if this is a child operation and updates the parent if all siblings are done.
-        Uses a single transaction to avoid race conditions when multiple children fail simultaneously.
-
-        Never overwrites 'cancelled' (issue #4131): cancellation is cooperative, so a task
-        can raise after an operator cancelled it, and 'failed' would hide their decision
-        (and make the row retryable as if it had failed on its own).
-        """
+    async def _mark_operation_unsuccessful(
+        self,
+        operation_id: str,
+        error_message: str | None,
+        *,
+        status: Literal["failed", "skipped"],
+        result_metadata: dict[str, Any] | None = None,
+    ):
+        """Record a terminal non-retain outcome and roll up its parent atomically."""
         try:
             backend = await self._get_backend()
-            # Truncate error message to avoid extremely long strings
-            full_error = f"{error_message}\n\nTraceback:\n{error_traceback}"
-            truncated_error = full_error[:5000] if len(full_error) > 5000 else full_error
-
             from .schema import _is_oracle  # noqa: PLC0415
 
             metadata_merge = (
@@ -6055,32 +6066,33 @@ class MemoryEngine(MemoryEngineInterface):
 
             async with acquire_with_retry(backend) as conn:
                 async with conn.transaction():
-                    # Mark this operation as failed. Terminal rows are immutable,
+                    # Terminal rows are immutable,
                     # matching the completion path and preventing cancellation loss.
                     row = await conn.fetchrow(
                         f"""
                         UPDATE {fq_table("async_operations")}
-                        SET status = 'failed', error_message = $2,
+                        SET status = $5, error_message = $2,
                             result_metadata = {metadata_merge},
                             updated_at = NOW(), completed_at = NOW()
-                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')
+                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')
                         RETURNING operation_id
                         """,
                         uuid.UUID(operation_id),
-                        truncated_error,
+                        error_message,
                         json.dumps(_CLEARED_FILE_CONVERT_FAILURE_METADATA),
                         json.dumps(result_metadata or {}),
+                        status,
                     )
                     if row is None:
-                        logger.info(f"Operation {operation_id} already terminal or deleted, skipping mark-failed")
+                        logger.info(f"Operation {operation_id} already terminal or deleted, skipping mark-{status}")
                         return
-                    logger.info(f"Marked async operation as failed: {operation_id}")
+                    logger.info(f"Marked async operation as {status}: {operation_id}")
 
                     # Check if this is a child operation and update parent if all siblings are done
                     # This happens in the same transaction after the child status is updated
                     await self._maybe_update_parent_operation(operation_id, conn)
         except Exception as e:
-            logger.error(f"Failed to mark operation as failed {operation_id}: {e}")
+            logger.error(f"Failed to mark operation as {status} {operation_id}: {e}")
 
     async def _mark_operation_completed(self, operation_id: str):
         """Helper to mark an operation as completed in the database.
@@ -6120,7 +6132,7 @@ class MemoryEngine(MemoryEngineInterface):
                             f"""
                             UPDATE {fq_table("async_operations")}
                             SET status = 'failed', error_message = $2, updated_at = NOW(), completed_at = NOW()
-                            WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')
+                            WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')
                             RETURNING operation_id
                             """,
                             uuid.UUID(operation_id),
@@ -6144,7 +6156,7 @@ class MemoryEngine(MemoryEngineInterface):
                         f"""
                         UPDATE {fq_table("async_operations")}
                         SET status = 'completed', error_message = NULL, updated_at = NOW(), completed_at = NOW()
-                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')
+                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')
                         RETURNING operation_id
                         """,
                         uuid.UUID(operation_id),
@@ -6320,7 +6332,7 @@ class MemoryEngine(MemoryEngineInterface):
                         f"""
                         UPDATE {fq_table("async_operations")}
                         SET status = 'completed', error_message = NULL, updated_at = NOW(), completed_at = NOW()
-                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')
+                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')
                         RETURNING operation_id
                         """,
                         uuid.UUID(operation_id),
@@ -6373,7 +6385,7 @@ class MemoryEngine(MemoryEngineInterface):
                         f"""
                         UPDATE {fq_table("async_operations")}
                         SET status = 'completed', error_message = NULL, updated_at = NOW(), completed_at = NOW()
-                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')
+                        WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')
                         RETURNING operation_id
                         """,
                         uuid.UUID(operation_id),
@@ -6479,10 +6491,9 @@ class MemoryEngine(MemoryEngineInterface):
             # an operator can now cancel an individual child, and leaving it out of this
             # set strands the parent in 'processing' forever — exactly the wedge this
             # endpoint exists to clear.
-            all_completed = all(sib["status"] == "completed" for sib in siblings)
             any_failed = any(sib["status"] == "failed" for sib in siblings)
             any_cancelled = any(sib["status"] == "cancelled" for sib in siblings)
-            all_done = all(sib["status"] in ("completed", "failed", "cancelled") for sib in siblings)
+            all_done = all(sib["status"] in ("completed", "failed", "cancelled", "skipped") for sib in siblings)
 
             if not all_done:
                 # Some siblings still pending/processing
@@ -6520,7 +6531,7 @@ class MemoryEngine(MemoryEngineInterface):
                     uuid.UUID(parent_operation_id),
                     new_status,
                 )
-            elif all_completed:
+            else:
                 new_status = "completed"
                 outcome_aggregate = RetainOutcomeAggregate()
                 for sibling in siblings:
@@ -23582,7 +23593,7 @@ class MemoryEngine(MemoryEngineInterface):
                             }
                         )
 
-                        if child_status not in ("completed", "failed"):
+                        if child_status not in ("completed", "failed", "skipped"):
                             all_done = False
                         if child_status == "failed":
                             any_failed = True
@@ -23953,7 +23964,7 @@ class MemoryEngine(MemoryEngineInterface):
             deleted = await conn.fetchrow(
                 f"""DELETE FROM {fq_table("async_operations")}
                     WHERE operation_id = $1 AND bank_id = $2
-                      AND status IN ('failed', 'cancelled', 'completed')
+                      AND status IN ('failed', 'cancelled', 'completed', 'skipped')
                     RETURNING operation_id, result_metadata""",
                 op_uuid,
                 bank_id,
@@ -24420,7 +24431,7 @@ class MemoryEngine(MemoryEngineInterface):
                 f"UPDATE {fq_table('async_operations')} "
                 f"SET status = 'cancelled', error_message = $2, updated_at = NOW(), completed_at = NOW(), "
                 f"result_metadata = COALESCE(result_metadata, '{{}}'::jsonb) || $3::jsonb "
-                f"WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled')",
+                f"WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')",
                 uuid.UUID(operation_id),
                 error_message[:5000],
                 json.dumps({"superseded_by": superseded_by}),

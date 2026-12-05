@@ -651,7 +651,7 @@ class OperationsApi:
     ) -> OperationStatusResponse:
         """Get operation status
 
-        Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', or 'cancelled'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
+        Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', 'cancelled', or 'skipped'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
 
         :param bank_id: (required)
         :type bank_id: str
@@ -731,7 +731,7 @@ class OperationsApi:
     ) -> ApiResponse[OperationStatusResponse]:
         """Get operation status
 
-        Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', or 'cancelled'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
+        Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', 'cancelled', or 'skipped'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
 
         :param bank_id: (required)
         :type bank_id: str
@@ -811,7 +811,7 @@ class OperationsApi:
     ) -> RESTResponseType:
         """Get operation status
 
-        Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', or 'cancelled'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
+        Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', 'cancelled', or 'skipped'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
 
         :param bank_id: (required)
         :type bank_id: str
@@ -943,7 +943,7 @@ class OperationsApi:
     async def list_operations(
         self,
         bank_id: StrictStr,
-        status: Annotated[Optional[StrictStr], Field(description="Filter by status: pending, processing, completed, failed, or cancelled")] = None,
+        status: Annotated[Optional[StrictStr], Field(description="Filter by status: pending, processing, completed, failed, cancelled, or skipped")] = None,
         type: Annotated[Optional[StrictStr], Field(description="Filter by operation type: retain, consolidation, refresh_mental_model, file_convert_retain, webhook_delivery")] = None,
         limit: Annotated[Optional[Annotated[int, Field(strict=True, ge=1)]], Field(description="Maximum number of operations to return. Values above 100 are trimmed to 100.")] = None,
         offset: Annotated[Optional[Annotated[int, Field(strict=True, ge=0)]], Field(description="Number of operations to skip")] = None,
@@ -968,7 +968,7 @@ class OperationsApi:
 
         :param bank_id: (required)
         :type bank_id: str
-        :param status: Filter by status: pending, processing, completed, failed, or cancelled
+        :param status: Filter by status: pending, processing, completed, failed, cancelled, or skipped
         :type status: str
         :param type: Filter by operation type: retain, consolidation, refresh_mental_model, file_convert_retain, webhook_delivery
         :type type: str
@@ -1036,7 +1036,7 @@ class OperationsApi:
     async def list_operations_with_http_info(
         self,
         bank_id: StrictStr,
-        status: Annotated[Optional[StrictStr], Field(description="Filter by status: pending, processing, completed, failed, or cancelled")] = None,
+        status: Annotated[Optional[StrictStr], Field(description="Filter by status: pending, processing, completed, failed, cancelled, or skipped")] = None,
         type: Annotated[Optional[StrictStr], Field(description="Filter by operation type: retain, consolidation, refresh_mental_model, file_convert_retain, webhook_delivery")] = None,
         limit: Annotated[Optional[Annotated[int, Field(strict=True, ge=1)]], Field(description="Maximum number of operations to return. Values above 100 are trimmed to 100.")] = None,
         offset: Annotated[Optional[Annotated[int, Field(strict=True, ge=0)]], Field(description="Number of operations to skip")] = None,
@@ -1061,7 +1061,7 @@ class OperationsApi:
 
         :param bank_id: (required)
         :type bank_id: str
-        :param status: Filter by status: pending, processing, completed, failed, or cancelled
+        :param status: Filter by status: pending, processing, completed, failed, cancelled, or skipped
         :type status: str
         :param type: Filter by operation type: retain, consolidation, refresh_mental_model, file_convert_retain, webhook_delivery
         :type type: str
@@ -1129,7 +1129,7 @@ class OperationsApi:
     async def list_operations_without_preload_content(
         self,
         bank_id: StrictStr,
-        status: Annotated[Optional[StrictStr], Field(description="Filter by status: pending, processing, completed, failed, or cancelled")] = None,
+        status: Annotated[Optional[StrictStr], Field(description="Filter by status: pending, processing, completed, failed, cancelled, or skipped")] = None,
         type: Annotated[Optional[StrictStr], Field(description="Filter by operation type: retain, consolidation, refresh_mental_model, file_convert_retain, webhook_delivery")] = None,
         limit: Annotated[Optional[Annotated[int, Field(strict=True, ge=1)]], Field(description="Maximum number of operations to return. Values above 100 are trimmed to 100.")] = None,
         offset: Annotated[Optional[Annotated[int, Field(strict=True, ge=0)]], Field(description="Number of operations to skip")] = None,
@@ -1154,7 +1154,7 @@ class OperationsApi:
 
         :param bank_id: (required)
         :type bank_id: str
-        :param status: Filter by status: pending, processing, completed, failed, or cancelled
+        :param status: Filter by status: pending, processing, completed, failed, cancelled, or skipped
         :type status: str
         :param type: Filter by operation type: retain, consolidation, refresh_mental_model, file_convert_retain, webhook_delivery
         :type type: str

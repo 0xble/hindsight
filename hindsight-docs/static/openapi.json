@@ -7555,10 +7555,10 @@
                   "type": "null"
                 }
               ],
-              "description": "Filter by status: pending, processing, completed, failed, or cancelled",
+              "description": "Filter by status: pending, processing, completed, failed, cancelled, or skipped",
               "title": "Status"
             },
-            "description": "Filter by status: pending, processing, completed, failed, or cancelled"
+            "description": "Filter by status: pending, processing, completed, failed, cancelled, or skipped"
           },
           {
             "name": "type",
@@ -7666,7 +7666,7 @@
           "Operations"
         ],
         "summary": "Get operation status",
-        "description": "Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', or 'cancelled'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.",
+        "description": "Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', 'cancelled', or 'skipped'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.",
         "operationId": "get_operation_status",
         "parameters": [
           {
@@ -12317,7 +12317,7 @@
             },
             "type": "object",
             "title": "Operations By Status",
-            "description": "Async operations grouped by status (pending, processing, completed, failed, cancelled)."
+            "description": "Async operations grouped by status (pending, processing, completed, failed, cancelled, skipped)."
           },
           "last_consolidated_at": {
             "anyOf": [
@@ -22508,6 +22508,7 @@
               "completed",
               "failed",
               "cancelled",
+              "skipped",
               "not_found"
             ],
             "title": "Status"
