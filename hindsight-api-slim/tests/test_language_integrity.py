@@ -449,3 +449,30 @@ def test_detector_actually_loads():
     assert identifier is not None
     language, confidence = identifier.classify("The quick brown fox jumps over the lazy dog today.")
     assert language == "en" and confidence > 0.5
+
+
+@pytest.mark.asyncio
+async def test_safe_evaluation_logs_only_mismatch_verdicts_at_info(monkeypatch, caplog) -> None:
+    verdicts = (
+        guard.LanguageVerdict(key="a", status="preserved", reason="match", source_keys=("s",)),
+        guard.LanguageVerdict(key="b", status="copied", reason="copy", source_keys=("s",)),
+        guard.LanguageVerdict(key="c", status="mismatch", reason="drift", source_keys=("s",)),
+    )
+    result = guard.LanguageCheckResult(mismatches=(), checked=3, abstained=0, verdicts=verdicts)
+
+    async def fake_evaluate(context, generated):
+        return result
+
+    outcomes: list[str] = []
+    monkeypatch.setattr(guard, "evaluate_language_integrity", fake_evaluate)
+    monkeypatch.setattr(guard, "record_outcome", lambda *, stage, mode, outcome: outcomes.append(outcome))
+    caplog.set_level("DEBUG", logger=guard.logger.name)
+
+    returned = await guard.evaluate_language_integrity_safely(
+        MagicMock(), [], stage="retain", mode=LanguageIntegrityMode.OBSERVE
+    )
+
+    assert returned is result
+    assert outcomes == ["output_preserved", "output_copied", "output_mismatch"]
+    levels = {r.getMessage().split("status=")[1].split()[0]: r.levelname for r in caplog.records}
+    assert levels == {"preserved": "DEBUG", "copied": "DEBUG", "mismatch": "INFO"}
