@@ -43,6 +43,20 @@ logger = logging.getLogger(__name__)
 _CURRENT: contextvars.ContextVar["RetainTiming | None"] = contextvars.ContextVar(
     "hindsight_retain_timing", default=None
 )
+#: The id the client holds for the retain in scope: the parent operation id it was returned, or a
+#: file upload's operation id. The worker sets it so the timing line names the same id as the
+#: enqueue and outcome lines, next to the child operation that actually ran.
+_REQUEST_ID: contextvars.ContextVar[str] = contextvars.ContextVar("hindsight_retain_request_id", default="")
+
+
+@contextlib.contextmanager
+def request_scope(request_id: str | None):
+    """Name the client-visible id for every retain timed inside this block."""
+    token = _REQUEST_ID.set(str(request_id or ""))
+    try:
+        yield
+    finally:
+        _REQUEST_ID.reset(token)
 
 
 @dataclass
@@ -59,6 +73,10 @@ class RetainTiming:
     documents: int = 0
     content_bytes: int = 0
     started: float = field(default_factory=time.perf_counter)
+    #: The client-visible id for this retain, so a slow or cut-off save can be joined to its enqueue,
+    #: dispatch and terminal outcome by one string. ``operation_id`` is the child that ran.
+    request_id: str = ""
+    operation_id: str = ""
     seconds: dict[str, float] = field(default_factory=dict)
     calls: dict[str, int] = field(default_factory=dict)
 
@@ -129,7 +147,14 @@ async def timed(phase: str):
 
 @contextlib.asynccontextmanager
 async def retain_timing(
-    *, bank_id: str = "", store: str = "", documents: int = 0, content_bytes: int = 0, op: str = "retain"
+    *,
+    bank_id: str = "",
+    store: str = "",
+    documents: int = 0,
+    content_bytes: int = 0,
+    op: str = "retain",
+    request_id: str = "",
+    operation_id: str = "",
 ):
     """Install a fresh accumulator for one retain, and emit its breakdown on the way out.
 
@@ -137,7 +162,15 @@ async def retain_timing(
     having, and losing it to the exception is how "it was slow, then it failed" stays
     unexplained.
     """
-    t = RetainTiming(bank_id=bank_id, store=store, op=op, documents=documents, content_bytes=content_bytes)
+    t = RetainTiming(
+        bank_id=bank_id,
+        store=store,
+        op=op,
+        documents=documents,
+        content_bytes=content_bytes,
+        request_id=request_id,
+        operation_id=operation_id,
+    )
     token = _CURRENT.set(t)
     try:
         yield t
@@ -166,8 +199,10 @@ def _emit(t: RetainTiming) -> None:
 
     parts = " ".join(f"{name}={p['s']}s/{p['calls']}c/{p['pct_wall']}%" for name, p in summary["phases"].items())
     logger.info(
-        "[%s-timing] bank=%s store=%s docs=%s wall=%ss %sKB/s | %s",
+        "[%s-timing] id=%s op=%s bank=%s store=%s docs=%s wall=%ss %sKB/s | %s",
         t.op,
+        t.request_id or t.operation_id or "-",
+        t.operation_id or "-",
         summary["bank_id"] or "-",
         summary["store"] or "-",
         summary["documents"],
@@ -214,6 +249,9 @@ def timed_retain(fn):
             store=store,
             documents=len(contents) if contents else 0,
             content_bytes=content_bytes,
+            # The worker names the client's id and the child operation it runs. Sync retains have neither.
+            request_id=_REQUEST_ID.get(),
+            operation_id=str(kwargs.get("operation_id") or ""),
         ):
             return await fn(self, bank_id, contents, *args, **kwargs)
 

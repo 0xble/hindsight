@@ -535,7 +535,7 @@ async def update_memory_units_metadata_and_tags(
 
     The PostgreSQL store's document update lock contract is:
         WHERE bank_id = $1 AND document_id = $2
-        ORDER BY id FOR UPDATE
+        ORDER BY id FOR NO KEY UPDATE
     """
     from ..memories import get_memories
     from .entity_labels import carried_label_tags
