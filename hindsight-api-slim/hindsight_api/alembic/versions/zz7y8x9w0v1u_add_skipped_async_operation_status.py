@@ -1,7 +1,7 @@
 """Record deterministic image conversions with no readable text as skipped.
 
 Revision ID: zz7y8x9w0v1u
-Revises: f8e6c4b2a091, kbtok1a2b3c4
+Revises: kbtok1a2b3c4
 Create Date: 2026-12-04
 """
 
@@ -14,7 +14,7 @@ from hindsight_api.alembic._owned import execute_unless_owned
 from hindsight_api.config import get_config
 
 revision: str = "zz7y8x9w0v1u"
-down_revision: str | Sequence[str] | None = ("f8e6c4b2a091", "kbtok1a2b3c4")
+down_revision: str | Sequence[str] | None = "kbtok1a2b3c4"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
