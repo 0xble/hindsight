@@ -170,15 +170,17 @@ class MultiLLMProvider:
         else:
             start = self._scheduler.next()
             order = [(start + i) % n for i in range(n)]
-        # Cooling members go last (stable sort keeps their relative order).
+        # Healthy members first, then cooling ones, then one already being probed
+        # (stable sort keeps the relative order within each group).
         return sorted(order, key=self._deferred)
 
-    def _deferred(self, idx: int) -> bool:
-        """Whether ``idx`` goes to the back of the order for a new request."""
-        if self._cooldown_until.get(idx, 0.0) > time.monotonic():
-            return True
-        # Cooldown over, last outcome a failure: one request probes, the rest wait on it.
-        return idx in self._probing
+    def _deferred(self, idx: int) -> int:
+        """How far back ``idx`` goes in the order for a new request: 0 healthy, 1 cooling, 2 probing."""
+        # Cooldown over, last outcome a failure: one request probes, the rest wait on it,
+        # even behind a member that is still cooling, so the probe is not piled onto.
+        if idx in self._probing:
+            return 2
+        return 1 if self._cooldown_until.get(idx, 0.0) > time.monotonic() else 0
 
     def _claim_probe(self, idx: int) -> bool:
         """Whether this request is the one to probe ``idx`` after its cooldown."""
