@@ -214,6 +214,19 @@ def test_member_being_probed_goes_behind_a_cooling_member(monkeypatch):
     assert chain._member_order() == [2, 1, 0]
 
 
+def test_last_resort_try_of_a_cooling_member_does_not_claim_its_probe(monkeypatch):
+    """Trying a still-cooling member because the rest failed is not its post-cooldown probe."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    chain = _failover(FakeMember("a", "RA"), FakeMember("b", "RB"))
+    chain._cooldown_until[0] = 1060.0  # a is still cooling
+    assert not chain._claim_probe(0)
+    assert 0 not in chain._probing
+    clock[0] = 1061.0  # cooldown over: now one request may probe it
+    assert chain._claim_probe(0)
+    assert not chain._claim_probe(0)
+
+
 async def test_probe_slot_is_released_when_the_probe_fails(monkeypatch):
     clock = [1000.0]
     monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
