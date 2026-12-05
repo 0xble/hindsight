@@ -541,8 +541,9 @@ def test_markitdown_converter_can_enable_ocr(monkeypatch):
     class FakeMarkItDown:
         def __init__(self, **kwargs):
             markitdown_calls.append(kwargs)
+            self.register_converter(ImageConverter(), priority=markitdown.PRIORITY_SPECIFIC_FILE_FORMAT)
 
-        def register_converter(self, converter: ImageConverter) -> None:
+        def register_converter(self, converter: ImageConverter, *, priority: float) -> None:
             registered_converters.append(converter)
 
     class FakeOpenAI:
@@ -593,9 +594,9 @@ def test_markitdown_converter_passes_default_headers_when_configured(monkeypatch
 
     class FakeMarkItDown:
         def __init__(self, **kwargs):
-            pass
+            self.register_converter(ImageConverter(), priority=markitdown.PRIORITY_SPECIFIC_FILE_FORMAT)
 
-        def register_converter(self, converter: ImageConverter) -> None:
+        def register_converter(self, converter: ImageConverter, *, priority: float) -> None:
             registered_converters.append(converter)
 
     class FakeOpenAI:

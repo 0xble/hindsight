@@ -1660,6 +1660,8 @@ class OracleOps(DataAccessOps):
         # Mark all claimed rows as processing
         operation_ids = [row["operation_id"] for row in all_rows]
         await self.mark_operations_processing(conn, table, worker_id, operation_ids)
+        # The claim rows carry created_at, so the wait is known here without another query.
+        self.log_claim_waits(all_rows)
 
         return ClaimedOperations(rows=all_rows, next_bank_cursor=bank_cursor)
 
