@@ -4450,9 +4450,7 @@ class MemoryEngine(MemoryEngineInterface):
         operation_id = task_dict.get("operation_id")  # For batch API crash recovery
         strategy = task_dict.get("strategy")
 
-        logger.info(
-            "[retain-dispatch] id=%s bank=%s items=%d", operation_id or "-", bank_id, len(contents)
-        )
+        logger.info("[retain-dispatch] id=%s bank=%s items=%d", operation_id or "-", bank_id, len(contents))
 
         # Restore tenant_id/api_key_id from task payload so extensions
         # (e.g., operation validators) can attribute the operation correctly.
