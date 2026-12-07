@@ -717,6 +717,13 @@ class PostgreSQLOps(DataAccessOps):
         # deadlock. The entity locks themselves are taken ascending, the order
         # restore_entity_postings and prune_orphan_entities use.
         #
+        # FOR NO KEY UPDATE, not FOR UPDATE (#6656): only mention_count changes.
+        # Retain's co-occurrence flush key-share locks these rows through the
+        # entity_cooccurrences foreign keys, in pair order rather than ascending.
+        # FOR UPDATE waited on those key-share locks, so a release and a flush
+        # sharing two entities deadlocked. NO KEY UPDATE does not wait on them,
+        # and still excludes the orphan prune's FOR UPDATE and other releases.
+        #
         # The bank_id filter is not redundant even though a posting cannot name
         # another bank's entity: mention_count is denormalised state, and
         # scoping the write is what keeps that true if the invariant slips.
@@ -730,7 +737,7 @@ class PostgreSQLOps(DataAccessOps):
                 JOIN unnest($2::uuid[], $3::bigint[]) AS d(id, n) ON d.id = l.id
                 WHERE l.bank_id = $1
                 ORDER BY l.id
-                FOR UPDATE OF l
+                FOR NO KEY UPDATE OF l
             ) v
             WHERE e.id = v.id
             """,
