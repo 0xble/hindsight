@@ -623,6 +623,14 @@ class PostgreSQLOps(DataAccessOps):
         # for the reason above — the ascending queue locks are the serialiser,
         # so two concurrent deletes cannot hold entity rows in opposing orders.
         #
+        # `victims` takes FOR NO KEY UPDATE, not FOR UPDATE (#6656): only
+        # mention_count changes. Retain's co-occurrence flush key-share locks
+        # these rows through the entity_cooccurrences foreign keys, in pair
+        # order rather than ascending. FOR UPDATE waited on those key-share
+        # locks, so a release and a flush sharing two entities deadlocked.
+        # NO KEY UPDATE does not wait on them, and still excludes the orphan
+        # prune's FOR UPDATE and other releases.
+        #
         # `victims` re-filters on bank_id even though a posting cannot name
         # another bank's entity: mention_count is denormalised state, and
         # scoping the write is what keeps that true if the invariant slips.
@@ -648,7 +656,7 @@ class PostgreSQLOps(DataAccessOps):
                 WHERE e.bank_id = $1
                   AND e.id IN (SELECT entity_id FROM enqueued)
                 ORDER BY e.id
-                FOR UPDATE OF e
+                FOR NO KEY UPDATE OF e
             )
             UPDATE {entities_table} e
             SET mention_count = GREATEST(e.mention_count - v.n, 0)
