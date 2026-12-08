@@ -491,7 +491,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
 
         path = root / ".mergify.yml"
         for extra, expected in (
-            ({"extends": "other/repo"}, "extends is forbidden"),
+            ({"extends": "other/repo"}, "extends must be exactly 'mergify-config'"),
             (
                 {"pull_request_rules": [{"name": "x", "conditions": ["base = main"], "actions": {"queue": {}}}]},
                 "pull_request_rules[0] must not queue or merge",
@@ -519,6 +519,111 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
             encoding="utf-8",
         )
         self.assertEqual(POLICY.validate(root), [])
+
+    def test_mergify_extends_shared_config_is_allowed(self) -> None:
+        root = self.make_root()
+        path = root / ".mergify.yml"
+        path.write_text(
+            yaml.safe_dump(
+                {
+                    "extends": "mergify-config",
+                    "defaults": {"queue_rule": {"batch_size": 5, "max_checks_retries": 0}},
+                    "merge_queue": {"max_parallel_checks": 1},
+                },
+                sort_keys=False,
+            ),
+            encoding="utf-8",
+        )
+        self.assertEqual(POLICY.validate(root), [])
+
+        # A bare delegation carries no local policy at all.
+        path.write_text(yaml.safe_dump({"extends": "mergify-config"}, sort_keys=False), encoding="utf-8")
+        self.assertEqual(POLICY.validate(root), [])
+
+    def test_mergify_extends_cannot_carry_local_policy(self) -> None:
+        root = self.make_root()
+        path = root / ".mergify.yml"
+        required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
+        admission = [*required, POLICY.REVIEWED_GATED_CONDITION]
+        for config, expected in (
+            ({"extends": "mergify-config", "queue_rules": [{"name": "default"}]}, "'queue_rules' is forbidden"),
+            (
+                {
+                    "extends": "mergify-config",
+                    "merge_protections_settings": {"auto_merge_conditions": admission},
+                },
+                "'merge_protections_settings' is forbidden",
+            ),
+            (
+                {
+                    "extends": "mergify-config",
+                    "pull_request_rules": [{"name": "x", "actions": {"queue": {}}}],
+                },
+                "'pull_request_rules' is forbidden",
+            ),
+            ({"extends": "mergify-config", "shared": {"ci": []}}, "'shared' is forbidden"),
+            (
+                {"extends": "mergify-config", "defaults": {"actions": {"queue": {}}}},
+                "defaults.'actions' is forbidden",
+            ),
+            (
+                {
+                    "extends": "mergify-config",
+                    "defaults": {"queue_rule": {"queue_conditions": ["base = main"]}},
+                },
+                "defaults.queue_rule.'queue_conditions' is forbidden",
+            ),
+            (
+                {
+                    "extends": "mergify-config",
+                    "defaults": {"queue_rule": {"merge_conditions": ["base = main"]}},
+                },
+                "defaults.queue_rule.'merge_conditions' is forbidden",
+            ),
+            (
+                {"extends": "mergify-config", "defaults": {"queue_rule": {"merge_method": "merge"}}},
+                "defaults.queue_rule.'merge_method' is forbidden",
+            ),
+            (
+                {"extends": "mergify-config", "merge_queue": {"mode": "parallel"}},
+                "merge_queue.'mode' is forbidden",
+            ),
+            (
+                {"extends": "mergify-config", "merge_queue": {"skip_intermediate_results": True}},
+                "merge_queue.'skip_intermediate_results' is forbidden",
+            ),
+            ({"extends": "mergify-config", "defaults": []}, "defaults must be a mapping"),
+            ({"extends": "mergify-config", "defaults": {"queue_rule": []}}, "defaults.queue_rule must be a mapping"),
+            ({"extends": "mergify-config", "merge_queue": []}, "merge_queue must be a mapping"),
+        ):
+            with self.subTest(expected=expected):
+                path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+                errors = POLICY.validate(root)
+                self.assertTrue(any(expected in error for error in errors), errors)
+
+    def test_mergify_extends_accepts_only_the_shared_config(self) -> None:
+        root = self.make_root()
+        path = root / ".mergify.yml"
+        for source in ("other/repo", "0xble/mergify-config", "mergify-config@main", ["mergify-config"], None, 1):
+            with self.subTest(source=source):
+                path.write_text(yaml.safe_dump({"extends": source}, sort_keys=False), encoding="utf-8")
+                errors = POLICY.validate(root)
+                self.assertTrue(
+                    any("extends must be exactly 'mergify-config'" in error for error in errors),
+                    errors,
+                )
+
+    def test_mergify_extends_still_forbids_alternate_config_locations(self) -> None:
+        root = self.make_root()
+        (root / ".mergify.yml").write_text(yaml.safe_dump({"extends": "mergify-config"}), encoding="utf-8")
+        for name in POLICY.MERGIFY_ALTERNATE_CONFIGS:
+            with self.subTest(location=name):
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("extends: mergify-config\n", encoding="utf-8")
+                errors = POLICY.validate(root)
+                self.assertTrue(any(error.startswith(f"{name}:") for error in errors), errors)
+                path.unlink()
 
     def test_repository_workflows_pass_policy(self) -> None:
         repo_root = SCRIPT.parents[2]
