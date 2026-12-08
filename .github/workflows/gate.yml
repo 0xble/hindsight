@@ -46,7 +46,12 @@ jobs:
   qualification:
     name: qualification
     needs: [gate]
-    if: always()
+    # Runs on every head that can merge. An ordinary draft cannot (GitHub refuses a draft and
+    # the queue requires -draft), so there this aggregate stays skipped and neutral instead of
+    # failing a required check.
+    if: >-
+      ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft ||
+      github.event.pull_request.user.login == 'mergify[bot]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
