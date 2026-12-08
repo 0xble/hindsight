@@ -787,19 +787,23 @@ MERGIFY_ALTERNATE_CONFIGS = (
 # other value, list, or reference is rejected rather than resolved.
 SHARED_MERGIFY_CONFIG = "mergify-config"
 # With extends, the shared config owns admission, merge, and auto-merge
-# conditions, the queue rule, and the merge protections. A local section that
-# repeats one of them is replaced rather than merged, so everything except the
-# two sections below is forbidden and the allowed keys cannot reach a condition.
+# conditions, the queue rule, and the merge protections, so every section
+# except the two below is forbidden. Mergify merges the extended config in and
+# replaces a repeated condition list instead of appending to it, so the shared
+# config keeps its conditions in queue_rules, where a local file cannot reach
+# them, and the allowed keys below are scalars that cannot reach a condition.
 EXTENDS_ALLOWED_TOP_LEVEL = ("extends", "defaults", "merge_queue")
-# Local queue-rule defaults may only tune batching and check retries.
+# Local queue-rule defaults may only tune batching and check retries. Every
+# other queue-rule key, including both merge methods, stays in the shared
+# config.
 EXTENDS_ALLOWED_QUEUE_RULE_KEYS = (
     "batch_size",
     "batch_max_wait_time",
     "max_checks_retries",
-    "update_method",
 )
-# These merge-queue keys change what a batch is checked against, so they stay
-# in the shared config.
+# Local merge-queue keys may only set parallelism and the labels and comments
+# Mergify writes. The keys that decide what a batch is checked against stay in
+# the shared config.
 EXTENDS_ALLOWED_MERGE_QUEUE_KEYS = (
     "max_parallel_checks",
     "queued_label",

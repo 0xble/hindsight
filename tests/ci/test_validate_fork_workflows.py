@@ -585,6 +585,10 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
                 "defaults.queue_rule.'merge_method' is forbidden",
             ),
             (
+                {"extends": "mergify-config", "defaults": {"queue_rule": {"update_method": "rebase"}}},
+                "defaults.queue_rule.'update_method' is forbidden",
+            ),
+            (
                 {"extends": "mergify-config", "merge_queue": {"mode": "parallel"}},
                 "merge_queue.'mode' is forbidden",
             ),
