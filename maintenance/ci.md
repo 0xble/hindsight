@@ -62,6 +62,14 @@ intentional fork infrastructure policy, not upstream deployment ownership.
   separately authorized merge path. `check-success = policy` is a bare
   check-name match, so this owner/head-repository restriction removes the
   outside-PR path rather than pretending the check name identifies its publisher.
+  A candidate may instead delegate that policy with one-level
+  `extends: mergify-config`, which resolves to the owner's shared config
+  repository in the same organization. A delegating file may carry only
+  `defaults.queue_rule` batching and retry keys and the `merge_queue` keys that
+  set parallelism, labels, and comments. Both merge methods, every condition,
+  every queue rule, and the merge protections stay in the shared config, which
+  keeps its conditions in `queue_rules` because Mergify replaces a repeated
+  condition list rather than appending to it.
   The queue folds up to five eligible PRs into a draft batch and fast-forwards
   `main` only after that exact batch head passes both `qualification` and the
   trusted `policy` check. Ordinary drafts skip the full gate and fail

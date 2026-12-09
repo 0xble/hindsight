@@ -781,6 +781,78 @@ MERGIFY_ALTERNATE_CONFIGS = (
     ".github/mergify.yml",
     ".github/mergify.yaml",
 )
+# A candidate may delegate its queue policy to the owner's shared config repo
+# instead of pinning it locally. Mergify resolves a bare repository name inside
+# the same organization, so only this exact one-level source is trusted; any
+# other value, list, or reference is rejected rather than resolved.
+SHARED_MERGIFY_CONFIG = "mergify-config"
+# With extends, the shared config owns admission, merge, and auto-merge
+# conditions, the queue rule, and the merge protections, so every section
+# except the two below is forbidden. Mergify merges the extended config in and
+# replaces a repeated condition list instead of appending to it, so the shared
+# config keeps its conditions in queue_rules, where a local file cannot reach
+# them, and the allowed keys below are scalars that cannot reach a condition.
+EXTENDS_ALLOWED_TOP_LEVEL = ("extends", "defaults", "merge_queue")
+# Local queue-rule defaults may only tune batching and check retries. Every
+# other queue-rule key, including both merge methods, stays in the shared
+# config.
+EXTENDS_ALLOWED_QUEUE_RULE_KEYS = (
+    "batch_size",
+    "batch_max_wait_time",
+    "max_checks_retries",
+)
+# Local merge-queue keys may only set parallelism and the labels and comments
+# Mergify writes. The keys that decide what a batch is checked against stay in
+# the shared config.
+EXTENDS_ALLOWED_MERGE_QUEUE_KEYS = (
+    "max_parallel_checks",
+    "queued_label",
+    "checking_label",
+    "dequeued_label",
+    "status_comments",
+    "queue_controls_comment",
+)
+
+
+def extends_policy_errors(config: dict[str, Any]) -> list[str]:
+    """Validate a candidate that delegates its queue policy to the shared config."""
+    errors: list[str] = []
+    source = config.get("extends")
+    if not isinstance(source, str) or source != SHARED_MERGIFY_CONFIG:
+        errors.append(f".mergify.yml: extends must be exactly {SHARED_MERGIFY_CONFIG!r}")
+    for key in config:
+        if key not in EXTENDS_ALLOWED_TOP_LEVEL:
+            errors.append(f".mergify.yml: {key!r} is forbidden alongside extends; the shared config owns it")
+
+    defaults = config.get("defaults")
+    if "defaults" in config:
+        if not isinstance(defaults, dict):
+            errors.append(".mergify.yml: defaults must be a mapping")
+        else:
+            for key in defaults:
+                if key != "queue_rule":
+                    errors.append(f".mergify.yml: defaults.{key!r} is forbidden alongside extends")
+            if "queue_rule" in defaults:
+                queue_rule = defaults["queue_rule"]
+                if not isinstance(queue_rule, dict):
+                    errors.append(".mergify.yml: defaults.queue_rule must be a mapping")
+                else:
+                    for key in queue_rule:
+                        if key not in EXTENDS_ALLOWED_QUEUE_RULE_KEYS:
+                            errors.append(
+                                f".mergify.yml: defaults.queue_rule.{key!r} is forbidden alongside extends; "
+                                "the shared config owns every condition and merge method"
+                            )
+
+    merge_queue = config.get("merge_queue")
+    if "merge_queue" in config:
+        if not isinstance(merge_queue, dict):
+            errors.append(".mergify.yml: merge_queue must be a mapping")
+        else:
+            for key in merge_queue:
+                if key not in EXTENDS_ALLOWED_MERGE_QUEUE_KEYS:
+                    errors.append(f".mergify.yml: merge_queue.{key!r} is forbidden alongside extends")
+    return errors
 
 
 def mergify_policy_errors(root: Path) -> list[str]:
@@ -807,7 +879,10 @@ def mergify_policy_errors(root: Path) -> list[str]:
     required = set(REQUIRED_MERGIFY_CONDITIONS)
 
     if "extends" in config:
-        errors.append(".mergify.yml: extends is forbidden; the pinned policy must be self-contained")
+        # The shared config carries every pinned condition, so a candidate that
+        # extends it is validated for delegation only, never for local rules.
+        return errors + extends_policy_errors(config)
+
     rules = config.get("pull_request_rules") or []
     if not isinstance(rules, list):
         errors.append(".mergify.yml: pull_request_rules must be a list")
