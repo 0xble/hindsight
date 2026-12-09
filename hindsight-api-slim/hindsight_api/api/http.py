@@ -3149,7 +3149,7 @@ class BankStatsResponse(BaseModel):
     failed_operations: int
     operations_by_status: dict[str, int] = Field(
         default_factory=dict,
-        description="Async operations grouped by status (pending, processing, completed, failed, cancelled).",
+        description="Async operations grouped by status (pending, processing, completed, failed, cancelled, skipped).",
     )
     # Consolidation stats
     last_consolidated_at: str | None = Field(default=None, description="When consolidation last ran (ISO format)")
@@ -4967,7 +4967,7 @@ class OperationStatusResponse(BaseModel):
     )
 
     operation_id: str
-    status: Literal["pending", "processing", "completed", "failed", "cancelled", "not_found"]
+    status: Literal["pending", "processing", "completed", "failed", "cancelled", "skipped", "not_found"]
     operation_type: str | None = None
     id: str | None = Field(default=None, description="Same as `operation_id`; the name the operations list uses.")
     task_type: str | None = Field(
@@ -8662,7 +8662,7 @@ def _register_routes(app: FastAPI):
     async def api_list_operations(
         bank_id: str,
         status: str | None = Query(
-            default=None, description="Filter by status: pending, processing, completed, failed, or cancelled"
+            default=None, description="Filter by status: pending, processing, completed, failed, cancelled, or skipped"
         ),
         type: str | None = Query(
             default=None,
@@ -8703,7 +8703,7 @@ def _register_routes(app: FastAPI):
         response_model=OperationStatusResponse,
         summary="Get operation status",
         description="Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', "
-        "'failed', or 'cancelled'. Completed operations remain queryable with their payload for the configured "
+        "'failed', 'cancelled', or 'skipped'. Completed operations remain queryable with their payload for the configured "
         "retention window and are pruned afterward.",
         operation_id="get_operation_status",
         tags=["Operations"],

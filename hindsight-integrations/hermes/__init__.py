@@ -1040,7 +1040,8 @@ class HindsightMemoryProvider(MemoryProvider):
         except Exception as exc:
             logger.debug("Prefetch: operation status check failed for %s: %s", op_id, exc)
             return False
-        return str(getattr(resp, "status", "") or "").lower() in {"completed", "failed"}
+        # Backport of #135 onto the 24d53a24 line: a skipped import is terminal too.
+        return str(getattr(resp, "status", "") or "").lower() in {"completed", "failed", "skipped"}
 
     def _wait_for_retains_drained(self, timeout: float) -> bool:
         """Block up to *timeout* s for the last retain to become recall-visible

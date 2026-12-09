@@ -4132,7 +4132,7 @@ def _register_list_operations(mcp: FastMCP, memory: MemoryEngine, config: MCPToo
             Operations track background tasks like retain processing, mental model refresh, etc.
 
             Args:
-                status: Filter by status: 'pending', 'running', 'completed', 'failed', 'cancelled'
+                status: Filter by status: 'pending', 'running', 'completed', 'failed', 'cancelled', 'skipped'
                 type: Filter by operation type: 'retain', 'consolidation', 'refresh_mental_model',
                     'file_convert_retain', 'webhook_delivery'
                 limit: Maximum number of results, 1-100 (default: 20)
@@ -4164,7 +4164,7 @@ def _register_list_operations(mcp: FastMCP, memory: MemoryEngine, config: MCPToo
             Operations track background tasks like retain processing, mental model refresh, etc.
 
             Args:
-                status: Filter by status: 'pending', 'running', 'completed', 'failed', 'cancelled'
+                status: Filter by status: 'pending', 'running', 'completed', 'failed', 'cancelled', 'skipped'
                 type: Filter by operation type: 'retain', 'consolidation', 'refresh_mental_model',
                     'file_convert_retain', 'webhook_delivery'
                 limit: Maximum number of results, 1-100 (default: 20)

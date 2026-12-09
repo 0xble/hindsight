@@ -47,7 +47,7 @@ def captured_engine(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("action", ["failure", "retry"])
+@pytest.mark.parametrize("action", ["failure", "skip", "retry"])
 async def test_operation_metadata_query_survives_oracle_rewrite(captured_engine, monkeypatch, action):
     monkeypatch.setenv("HINDSIGHT_API_DATABASE_BACKEND", "oracle")
     engine = captured_engine.engine
@@ -56,6 +56,10 @@ async def test_operation_metadata_query_survives_oracle_rewrite(captured_engine,
     if action == "failure":
         await engine._mark_operation_failed(
             operation_id, "parser crashed", "traceback", result_metadata={"failure_class": "no_extractable_text"}
+        )
+    elif action == "skip":
+        await engine._mark_operation_unsuccessful(
+            operation_id, None, status="skipped", result_metadata={"failure_class": "no_text_image"}
         )
     else:
         result = await engine.retry_operation("bank", operation_id, request_context=RequestContext())
@@ -75,7 +79,7 @@ async def test_operation_metadata_query_survives_oracle_rewrite(captured_engine,
     assert translated.returning_cols == ["operation_id"]
     assert set(re.findall(r":(\d+)\b", sql)) == {str(i) for i in range(1, len(params) + 1)}
     assert json.loads(params[2]) == {"failure_class": None, "failure_reason": None, "parsers": None}
-    if action == "failure":
+    if action in {"failure", "skip"}:
         assert sql.count("JSON_MERGEPATCH(") == 2
         assert sql.count("RETURNING CLOB") == 2
         assert (
@@ -83,8 +87,11 @@ async def test_operation_metadata_query_survives_oracle_rewrite(captured_engine,
             "THEN JSON_MERGEPATCH(COALESCE(result_metadata, TO_CLOB('{}')), :3 RETURNING CLOB) "
             "ELSE COALESCE(result_metadata, TO_CLOB('{}')) END, :4 RETURNING CLOB)"
         ) in sql
-        assert "status NOT IN ('completed', 'failed', 'cancelled')" in sql
-        assert json.loads(params[3]) == {"failure_class": "no_extractable_text"}
+        assert "status NOT IN ('completed', 'failed', 'cancelled', 'skipped')" in sql
+        assert json.loads(params[3]) == {
+            "failure_class": "no_text_image" if action == "skip" else "no_extractable_text"
+        }
+        assert params[4] == ("skipped" if action == "skip" else "failed")
         conn.transaction.assert_called_once()
         engine._maybe_update_parent_operation.assert_awaited_once_with(operation_id, conn)
     else:
@@ -176,7 +183,7 @@ async def test_postgres_metadata_transition_preserves_unrelated_keys(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", ["completed", "failed", "cancelled"])
+@pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "skipped"])
 async def test_postgres_failure_keeps_terminal_status_and_metadata(pg_operation_engine, status):
     engine = pg_operation_engine.engine
     conn = pg_operation_engine.conn

@@ -1060,7 +1060,9 @@ class WorkerPoller:
             # 'cancelled' counts as done (issue #4131): an operator can cancel an
             # individual child, and leaving it out of this set strands the parent in
             # 'processing' forever. Mirrors MemoryEngine._maybe_update_parent_operation.
-            if not siblings or not all(s["status"] in ("completed", "failed", "cancelled") for s in siblings):
+            if not siblings or not all(
+                s["status"] in ("completed", "failed", "cancelled", "skipped") for s in siblings
+            ):
                 return
 
             any_failed = any(s["status"] == "failed" for s in siblings)
@@ -1896,7 +1898,7 @@ class WorkerPoller:
                         )
 
                         # A still-live child will drive the aggregation itself.
-                        if any(s["status"] not in ("completed", "failed") for s in siblings):
+                        if any(s["status"] not in ("completed", "failed", "skipped") for s in siblings):
                             continue
 
                         if not siblings:

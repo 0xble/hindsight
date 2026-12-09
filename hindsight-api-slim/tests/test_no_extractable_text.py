@@ -94,3 +94,31 @@ def test_malformed_details_rejected():
         )
         is None
     )
+
+
+def test_image_no_text_is_a_distinct_non_actionable_class():
+    empty = NoExtractableContentError("no text", parsers=["markitdown", "iris"])
+    image_empty = _file_convert_failure_metadata(empty, image=True)
+    assert image_empty == {
+        "failure_class": "no_text_image",
+        "failure_reason": "empty_content",
+        "parsers": ["markitdown", "iris"],
+    }
+    assert _operation_details("file_convert_retain", image_empty) == {
+        "operation_type": "file_convert_retain",
+        **image_empty,
+    }
+    # The same outcome from a document stays an actionable failure.
+    assert _file_convert_failure_metadata(empty)["failure_class"] == "no_extractable_text"
+
+    from hindsight_api.engine.parsers.ocr_quality import LowQualityOcrError, OcrQualityReason, evaluate_ocr_quality
+
+    quality = evaluate_ocr_quality("---")
+    ocr = LowQualityOcrError("iris", "photo.jpg", quality)
+    image_ocr = _file_convert_failure_metadata(ocr, image=True)
+    assert image_ocr["failure_class"] == "no_text_image"
+    assert image_ocr["failure_reason"] == OcrQualityReason.NO_MEANINGFUL_TEXT.value
+    assert "parsers" not in image_ocr
+    assert _operation_details("file_convert_retain", image_ocr)["failure_class"] == "no_text_image"
+    # A PDF page the model says has no text is still a document failure.
+    assert _file_convert_failure_metadata(ocr)["failure_class"] == "low_quality_ocr"
