@@ -78,7 +78,11 @@ export async function GET(request: NextRequest) {
         downloadUrl = status.result_metadata?.download_url;
         break;
       }
-      if (status.status === "failed" || status.status === "cancelled") {
+      if (
+        status.status === "failed" ||
+        status.status === "cancelled" ||
+        status.status === "skipped"
+      ) {
         return NextResponse.json(
           localizeApiErrorPayload(request, {
             error: status.error_message || `Export ${status.status}`,

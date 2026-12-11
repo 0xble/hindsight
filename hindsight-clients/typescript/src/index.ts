@@ -2488,7 +2488,13 @@ export class HindsightClient {
         resultMetadata = status.result_metadata;
         break;
       }
-      if (status.status === "failed" || status.status === "cancelled") {
+      // Every non-completed terminal status ends the wait: an export that ended
+      // without an archive will not produce one by polling longer.
+      if (
+        status.status === "failed" ||
+        status.status === "cancelled" ||
+        status.status === "skipped"
+      ) {
         throw new HindsightError(
           `Export operation ${operationId} ${status.status}: ${status.error_message ?? ""}`
         );

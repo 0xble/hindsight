@@ -1748,6 +1748,31 @@ export function DocumentsView() {
                                 : tOperations("action.delete")}
                             </Button>
                           </div>
+                        ) : upload.status === "skipped" ? (
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-muted text-muted-foreground border border-border"
+                              title={upload.error || t("pendingUploadSkipped")}
+                            >
+                              {t("pendingUploadSkippedStatus")}
+                            </span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 text-xs text-muted-foreground hover:text-red-600 dark:hover:text-red-400"
+                              onClick={() => deleteFailedUpload(upload.operationId)}
+                              disabled={deletingUploadOperationId === upload.operationId}
+                            >
+                              {deletingUploadOperationId === upload.operationId ? (
+                                <Spinner size="xs" />
+                              ) : (
+                                <Trash2 className="w-3 h-3 mr-1" />
+                              )}
+                              {deletingUploadOperationId === upload.operationId
+                                ? ""
+                                : tOperations("action.delete")}
+                            </Button>
+                          </div>
                         ) : (
                           <span
                             className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs font-medium bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20"

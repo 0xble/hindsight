@@ -313,6 +313,27 @@ describe("retainLiveSession — incremental write-back", () => {
     expect(cursors.read("s1")?.ops).toEqual([opOf(2), opOf(3)]);
   });
 
+  it("settles a skipped operation like a completed one", async () => {
+    const status = new Map<string, string>();
+    const { retain, client } = stubClient();
+    Object.assign(client, {
+      bankUrl: (s: string) => s,
+      req: vi.fn(async (_m: string, url: string) => {
+        const st = status.get(url.split("/").pop()!);
+        return new Response(JSON.stringify({ status: st }), { status: st ? 200 : 404 });
+      }),
+    });
+    const cursors = memoryCursorStore();
+    const opOf = (call: number) => retain.mock.calls[call][5].operationId as string;
+
+    await write(client, turns(2), cursors);
+    status.set(opOf(0), "skipped");
+    await write(client, turns(3), cursors);
+    // Skipped is terminal and not a loss: no replace, and nothing left to track.
+    expect(retain.mock.calls[1][5].updateMode).toBe("append");
+    expect(cursors.read("s1")?.ops).toEqual([opOf(1)]);
+  });
+
   it("replaces on the first write, then appends only the new turns", async () => {
     const { retain, client } = stubClient();
     const cursors = memoryCursorStore();

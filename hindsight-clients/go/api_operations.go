@@ -302,7 +302,7 @@ func (r ApiGetOperationStatusRequest) Execute() (*OperationStatusResponse, *http
 /*
 GetOperationStatus Get operation status
 
-Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', or 'cancelled'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
+Get the status of a specific async operation. Returns 'pending', 'processing', 'completed', 'failed', 'cancelled', or 'skipped'. Completed operations remain queryable with their payload for the configured retention window and are pruned afterward.
 
  @param ctx context.Context - for authentication, logging, cancellation, deadlines, tracing, etc. Passed from http.Request or context.Background().
  @param bankId
@@ -426,7 +426,7 @@ type ApiListOperationsRequest struct {
 	authorization *string
 }
 
-// Filter by status: pending, processing, completed, failed, or cancelled
+// Filter by status: pending, processing, completed, failed, cancelled, or skipped
 func (r ApiListOperationsRequest) Status(status string) ApiListOperationsRequest {
 	r.status = &status
 	return r

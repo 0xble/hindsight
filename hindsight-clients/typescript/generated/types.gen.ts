@@ -516,7 +516,7 @@ export type BankStatsResponse = {
   /**
    * Operations By Status
    *
-   * Async operations grouped by status (pending, processing, completed, failed, cancelled).
+   * Async operations grouped by status (pending, processing, completed, failed, cancelled, skipped).
    */
   operations_by_status?: {
     [key: string]: number;
@@ -3384,9 +3384,9 @@ export type FileConvertRetainOperationDetails = {
   /**
    * Failure Class
    *
-   * Stable failure class callers may use to decide whether the source artifact is retryable.
+   * Stable failure class callers may use to decide whether the source artifact is retryable. no_text_image means an image with no readable text, which is not an actionable failure.
    */
-  failure_class: "low_quality_ocr" | "no_extractable_text";
+  failure_class: "low_quality_ocr" | "no_extractable_text" | "no_text_image";
   /**
    * Failure Reason
    *
@@ -6839,7 +6839,7 @@ export type OperationStatusResponse = {
   /**
    * Status
    */
-  status: "pending" | "processing" | "completed" | "failed" | "cancelled" | "not_found";
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled" | "skipped" | "not_found";
   /**
    * Operation Type
    */
@@ -13143,7 +13143,7 @@ export type ListOperationsData = {
     /**
      * Status
      *
-     * Filter by status: pending, processing, completed, failed, or cancelled
+     * Filter by status: pending, processing, completed, failed, cancelled, or skipped
      */
     status?: string | null;
     /**

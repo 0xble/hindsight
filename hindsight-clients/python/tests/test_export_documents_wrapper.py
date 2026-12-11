@@ -42,9 +42,7 @@ def _mock_download(client):
 
 async def test_export_documents_submits_polls_and_downloads():
     client = _make_client()
-    client._document_transfer_api.export_documents = AsyncMock(
-        return_value=MagicMock(operation_id=OPERATION_ID)
-    )
+    client._document_transfer_api.export_documents = AsyncMock(return_value=MagicMock(operation_id=OPERATION_ID))
     # First poll still processing, second poll completed with the archive location.
     client._operations_api.get_operation_status = AsyncMock(
         side_effect=[
@@ -106,9 +104,7 @@ async def test_export_downloads_signed_url_without_api_credentials(export_method
 
 async def test_export_documents_forwards_subset_and_observations():
     client = _make_client()
-    client._document_transfer_api.export_documents = AsyncMock(
-        return_value=MagicMock(operation_id=OPERATION_ID)
-    )
+    client._document_transfer_api.export_documents = AsyncMock(return_value=MagicMock(operation_id=OPERATION_ID))
     client._operations_api.get_operation_status = AsyncMock(
         return_value=_status("completed", result_metadata={"download_url": DOWNLOAD_URL})
     )
@@ -120,24 +116,21 @@ async def test_export_documents_forwards_subset_and_observations():
     assert kwargs["document_id"] == ["doc-1", "doc-2"]
 
 
-async def test_export_documents_raises_on_failed_operation():
+@pytest.mark.parametrize("status", ["failed", "cancelled", "skipped"])
+async def test_export_documents_raises_on_terminal_non_completed_operation(status):
     client = _make_client()
-    client._document_transfer_api.export_documents = AsyncMock(
-        return_value=MagicMock(operation_id=OPERATION_ID)
-    )
-    client._operations_api.get_operation_status = AsyncMock(
-        return_value=_status("failed", error_message="boom")
-    )
+    client._document_transfer_api.export_documents = AsyncMock(return_value=MagicMock(operation_id=OPERATION_ID))
+    client._operations_api.get_operation_status = AsyncMock(return_value=_status(status, error_message="boom"))
 
-    with pytest.raises(RuntimeError, match="boom"):
+    with pytest.raises(RuntimeError, match=f"{status}: boom"):
         await client.aexport_documents("my-bank", poll_interval=0)
+    # Terminal on the first poll: no waiting out the timeout.
+    assert client._operations_api.get_operation_status.await_count == 1
 
 
 async def test_export_documents_times_out():
     client = _make_client()
-    client._document_transfer_api.export_documents = AsyncMock(
-        return_value=MagicMock(operation_id=OPERATION_ID)
-    )
+    client._document_transfer_api.export_documents = AsyncMock(return_value=MagicMock(operation_id=OPERATION_ID))
     client._operations_api.get_operation_status = AsyncMock(return_value=_status("processing"))
 
     with pytest.raises(TimeoutError):
@@ -146,12 +139,8 @@ async def test_export_documents_times_out():
 
 async def test_export_documents_raises_without_download_url():
     client = _make_client()
-    client._document_transfer_api.export_documents = AsyncMock(
-        return_value=MagicMock(operation_id=OPERATION_ID)
-    )
-    client._operations_api.get_operation_status = AsyncMock(
-        return_value=_status("completed", result_metadata={})
-    )
+    client._document_transfer_api.export_documents = AsyncMock(return_value=MagicMock(operation_id=OPERATION_ID))
+    client._operations_api.get_operation_status = AsyncMock(return_value=_status("completed", result_metadata={}))
 
     with pytest.raises(RuntimeError, match="download_url"):
         await client.aexport_documents("my-bank", poll_interval=0)

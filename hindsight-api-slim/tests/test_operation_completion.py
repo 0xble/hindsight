@@ -89,7 +89,7 @@ class TestMarkOperationCompletedAndFireWebhook:
 
         # Completion committed exactly once, guarded on 'processing'.
         assert len(conn.fetchrow_calls) == 1
-        assert "NOT IN ('completed', 'failed', 'cancelled')" in conn.fetchrow_calls[0][0]
+        assert "NOT IN ('completed', 'failed', 'cancelled', 'skipped')" in conn.fetchrow_calls[0][0]
         engine._webhook_manager.fire_event_with_conn.assert_awaited_once()
         engine._fire_consolidation_webhook.assert_not_awaited()
 
@@ -106,7 +106,7 @@ class TestMarkOperationCompletedAndFireWebhook:
         # Two completion UPDATEs: the rolled-back happy path + the fallback commit.
         assert len(conn.fetchrow_calls) == 2
         for query, _args in conn.fetchrow_calls:
-            assert "NOT IN ('completed', 'failed', 'cancelled')" in query
+            assert "NOT IN ('completed', 'failed', 'cancelled', 'skipped')" in query
         # Best-effort webhook fired exactly once on the fallback path.
         engine._fire_consolidation_webhook.assert_awaited_once()
         _, kwargs = engine._fire_consolidation_webhook.await_args

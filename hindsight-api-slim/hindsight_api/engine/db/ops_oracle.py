@@ -63,7 +63,7 @@ class OracleOps(DataAccessOps):
                 SELECT 1
                 FROM {table} child
                 WHERE child.bank_id = parent.bank_id
-                  AND child.status NOT IN ('completed', 'failed')
+                  AND child.status NOT IN ('completed', 'failed', 'skipped')
                   AND JSON_VALUE(child.result_metadata, '$.type()') = 'object'
                   AND JSON_VALUE(child.result_metadata, '$.parent_operation_id') COLLATE BINARY =
                       SUBSTR(parent.uuid_hex, 1, 8) || '-' ||
@@ -1199,7 +1199,7 @@ class OracleOps(DataAccessOps):
             f"""
             SELECT candidate_operation.operation_id
             FROM {table} candidate_operation
-            WHERE candidate_operation.status IN ('completed', 'failed', 'cancelled')
+            WHERE candidate_operation.status IN ('completed', 'failed', 'cancelled', 'skipped')
               AND candidate_operation.updated_at < $1
               AND (
                   candidate_operation.status = 'cancelled'
@@ -1242,7 +1242,7 @@ class OracleOps(DataAccessOps):
             SELECT candidate_operation.operation_id
             FROM {table} candidate_operation
             WHERE candidate_operation.operation_id = ANY($1)
-              AND candidate_operation.status IN ('completed', 'failed', 'cancelled')
+              AND candidate_operation.status IN ('completed', 'failed', 'cancelled', 'skipped')
               AND candidate_operation.updated_at < $2
               AND (
                   candidate_operation.status = 'cancelled'

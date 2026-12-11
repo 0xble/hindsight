@@ -645,8 +645,8 @@ paths:
           title: Bank Id
           type: string
         style: simple
-      - description: "Filter by status: pending, processing, completed, failed, or\
-          \ cancelled"
+      - description: "Filter by status: pending, processing, completed, failed, cancelled,\
+          \ or skipped"
         explode: true
         in: query
         name: status
@@ -5207,8 +5207,8 @@ paths:
           title: Bank Id
           type: string
         style: simple
-      - description: "Filter by status: pending, processing, completed, failed, or\
-          \ cancelled"
+      - description: "Filter by status: pending, processing, completed, failed, cancelled,\
+          \ or skipped"
         explode: true
         in: query
         name: status
@@ -5342,9 +5342,9 @@ paths:
       - Operations
     get:
       description: "Get the status of a specific async operation. Returns 'pending',\
-        \ 'processing', 'completed', 'failed', or 'cancelled'. Completed operations\
-        \ remain queryable with their payload for the configured retention window\
-        \ and are pruned afterward."
+        \ 'processing', 'completed', 'failed', 'cancelled', or 'skipped'. Completed\
+        \ operations remain queryable with their payload for the configured retention\
+        \ window and are pruned afterward."
       operationId: get_operation_status
       parameters:
       - explode: false
@@ -8556,7 +8556,7 @@ components:
           additionalProperties:
             type: integer
           description: "Async operations grouped by status (pending, processing, completed,\
-            \ failed, cancelled)."
+            \ failed, cancelled, skipped)."
           title: Operations By Status
         last_consolidated_at:
           nullable: true
@@ -11592,6 +11592,7 @@ components:
           enum:
           - low_quality_ocr
           - no_extractable_text
+          - no_text_image
           title: Failure Class
           type: string
         failure_reason:
@@ -14372,6 +14373,7 @@ components:
           - completed
           - failed
           - cancelled
+          - skipped
           - not_found
           title: Status
           type: string

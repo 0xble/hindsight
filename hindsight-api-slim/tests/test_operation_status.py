@@ -135,6 +135,73 @@ async def test_low_quality_ocr_failure_exposes_stable_terminal_details(api_clien
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("filename", "content_type", "error_kind", "expected", "reason"),
+    [
+        ("photo.jpg", "image/jpeg", "empty", "skipped", "empty_content"),
+        ("photo.png", "image/png", "ocr", "skipped", "no_meaningful_text"),
+        ("refused.jpg", "image/jpeg", "refusal", "failed", "refusal_or_no_text_response"),
+        ("scan.pdf", "application/pdf", "empty", "failed", "empty_content"),
+        ("corrupt.jpg", "image/jpeg", "corrupt", "failed", None),
+    ],
+)
+async def test_file_task_records_terminal_outcome(
+    api_client, memory, test_bank_id, monkeypatch, caplog, filename, content_type, error_kind, expected, reason
+):
+    from hindsight_api.engine.parsers import NoExtractableContentError
+
+    pool = memory._pool
+    await _ensure_bank(pool, test_bank_id)
+    op_id = uuid.uuid4()
+    await pool.execute(
+        "INSERT INTO async_operations (operation_id, bank_id, operation_type, status, task_payload) "
+        "VALUES ($1, $2, 'file_convert_retain', 'processing', '{}'::jsonb)",
+        op_id,
+        test_bank_id,
+    )
+
+    async def convert(_task):
+        if error_kind == "empty":
+            raise NoExtractableContentError("no text", parsers=["markitdown"])
+        if error_kind in {"ocr", "refusal"}:
+            response = "---" if error_kind == "ocr" else "I am unable to read the image"
+            raise LowQualityOcrError("iris", filename, evaluate_ocr_quality(response))
+        raise ValueError("corrupt input")
+
+    monkeypatch.setattr(memory, "_handle_file_convert_retain", convert)
+    await memory.execute_task(
+        {
+            "type": "file_convert_retain",
+            "bank_id": test_bank_id,
+            "operation_id": str(op_id),
+            "original_filename": filename,
+            "content_type": content_type,
+        }
+    )
+    path = f"/v1/default/banks/{test_bank_id}/operations"
+    response = await api_client.get(f"{path}/{op_id}")
+    assert response.status_code == 200, response.text
+    operation = response.json()
+    assert operation["status"] == expected
+    assert operation["completed_at"] is not None
+    assert (operation["error_message"] is None) == (expected == "skipped")
+    if reason:
+        assert operation["details"]["failure_reason"] == reason
+    else:
+        assert operation["details"] is None
+    if expected == "skipped":
+        assert operation["details"]["failure_class"] == "no_text_image"
+        assert "Task execution failed: file_convert_retain" not in caplog.text
+        await memory._mark_operation_failed(str(op_id), "late error", "traceback")
+        await memory._mark_operation_completed(str(op_id))
+        retry = await api_client.post(f"{path}/{op_id}/retry")
+        assert retry.status_code == 409
+    listing = await api_client.get(path, params={"status": expected})
+    assert listing.status_code == 200
+    assert [(row["id"], row["status"]) for row in listing.json()["operations"]] == [(str(op_id), expected)]
+
+
+@pytest.mark.asyncio
 async def test_retry_clears_stale_file_conversion_failure_details(api_client, memory, test_bank_id):
     """A retry must not keep reporting the deterministic failure from its previous attempt."""
     pool = memory._pool

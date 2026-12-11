@@ -451,6 +451,11 @@ impl ApiClient {
                                 // Operation completed successfully
                                 return Ok((true, None));
                             }
+                            "skipped" => {
+                                // Terminal and not a failure: the input had nothing to retain,
+                                // such as a photo with no readable text.
+                                return Ok((true, None));
+                            }
                             "failed" => {
                                 return Ok((false, operation.error_message.clone()));
                             }
