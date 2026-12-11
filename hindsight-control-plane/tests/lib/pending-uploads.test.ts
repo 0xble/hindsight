@@ -53,7 +53,11 @@ describe("pendingUploadsFromOperations", () => {
   });
 
   it("drops the upload once its retain completed past the bridge", () => {
-    const retain = op({ id: "retain", created_at: ago(9 * 60_000), updated_at: ago(PENDING_BRIDGE_MS + 1) });
+    const retain = op({
+      id: "retain",
+      created_at: ago(9 * 60_000),
+      updated_at: ago(PENDING_BRIDGE_MS + 1),
+    });
     expect(pendingUploadsFromOperations([conversion], [retain], NOW)).toEqual([]);
   });
 
@@ -71,5 +75,20 @@ describe("pendingUploadsFromOperations", () => {
     const failed = op({ id: "convert", status: "failed", error_message: "parse error" });
     const [row] = pendingUploadsFromOperations([failed], [], NOW);
     expect(row).toMatchObject({ operationId: "convert", status: "failed", error: "parse error" });
+  });
+
+  it("keeps a skipped conversion visible with its reason", () => {
+    const skipped = op({
+      id: "convert",
+      status: "skipped",
+      error_message: "No content extracted",
+      updated_at: ago(9 * 60_000),
+    });
+    const [row] = pendingUploadsFromOperations([skipped], [], NOW);
+    expect(row).toMatchObject({
+      operationId: "convert",
+      status: "skipped",
+      error: "No content extracted",
+    });
   });
 });

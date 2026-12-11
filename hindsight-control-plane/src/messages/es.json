@@ -894,6 +894,8 @@
     "pendingUploadProcessingStatus": "Procesando",
     "pendingUploadFailedStatus": "Error",
     "pendingUploadFailed": "Error al convertir el archivo",
+    "pendingUploadSkippedStatus": "Omitido",
+    "pendingUploadSkipped": "No se encontró texto legible, archivo omitido",
     "colDocument": "Documento",
     "colUpdated": "Actualizado",
     "seeAllInDocument": "Abre el documento para ver todas las etiquetas y metadatos",

@@ -894,6 +894,8 @@
     "pendingUploadProcessingStatus": "Wird verarbeitet",
     "pendingUploadFailedStatus": "Fehlgeschlagen",
     "pendingUploadFailed": "Dateikonvertierung fehlgeschlagen",
+    "pendingUploadSkippedStatus": "Übersprungen",
+    "pendingUploadSkipped": "Kein lesbarer Text gefunden, Datei übersprungen",
     "colDocument": "Dokument",
     "colUpdated": "Aktualisiert",
     "seeAllInDocument": "Dokument öffnen, um alle Tags und Metadaten zu sehen",

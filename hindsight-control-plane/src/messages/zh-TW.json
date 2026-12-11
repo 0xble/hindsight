@@ -894,6 +894,8 @@
     "pendingUploadProcessingStatus": "處理中",
     "pendingUploadFailedStatus": "失敗",
     "pendingUploadFailed": "文件轉換失敗",
+    "pendingUploadSkippedStatus": "已略過",
+    "pendingUploadSkipped": "找不到可讀文字，已略過檔案",
     "colDocument": "文件",
     "colUpdated": "更新時間",
     "seeAllInDocument": "開啟文件可檢視所有標籤與中繼資料",

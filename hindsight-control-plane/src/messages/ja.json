@@ -894,6 +894,8 @@
     "pendingUploadProcessingStatus": "処理中",
     "pendingUploadFailedStatus": "失敗",
     "pendingUploadFailed": "ファイル変換に失敗しました",
+    "pendingUploadSkippedStatus": "スキップ",
+    "pendingUploadSkipped": "読み取れるテキストがないためスキップしました",
     "colDocument": "ドキュメント",
     "colUpdated": "更新日",
     "seeAllInDocument": "すべてのタグとメタデータはドキュメントを開くと確認できます",

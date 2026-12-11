@@ -19,7 +19,7 @@ export type PendingUpload = {
   operationId: string;
   id: string;
   filename: string | null;
-  status: "processing" | "failed";
+  status: "processing" | "failed" | "skipped";
   error?: string | null;
   createdAt: string;
 };
@@ -59,15 +59,21 @@ export function pendingUploadsFromOperations(
     if (op.status === "completed") {
       const settled = Date.parse(op.updated_at || op.created_at);
       if (!Number.isFinite(settled) || now - settled >= PENDING_BRIDGE_MS) continue;
-    } else if (op.status !== "pending" && op.status !== "processing" && op.status !== "failed") {
+    } else if (
+      op.status !== "pending" &&
+      op.status !== "processing" &&
+      op.status !== "failed" &&
+      op.status !== "skipped"
+    ) {
       continue;
     }
     uploads.push({
-      // The failed operation, so deleting the row deletes what failed.
+      // The failed or skipped operation, so deleting the row deletes that record.
       operationId: op.id,
       id: conversion.document_id || conversion.id,
       filename: conversion.filename ?? null,
-      status: op.status === "failed" ? "failed" : "processing",
+      status:
+        op.status === "failed" ? "failed" : op.status === "skipped" ? "skipped" : "processing",
       error: op.error_message,
       createdAt: conversion.created_at,
     });
