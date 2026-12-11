@@ -481,7 +481,14 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(POLICY.validate(root), [])
         config["queue_rules"][0]["merge_conditions"] = admission
         path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-        self.assertTrue(any("merge_conditions" in e for e in POLICY.validate(root)))
+        errors = POLICY.validate(root)
+        self.assertTrue(
+            any(
+                "queue_rules[0].merge_conditions must not include " + POLICY.REVIEWED_GATED_APP_CONDITION in e
+                for e in errors
+            ),
+            errors,
+        )
 
     def test_mergify_config_cannot_bypass_the_pinned_file(self) -> None:
         root = self.make_root()

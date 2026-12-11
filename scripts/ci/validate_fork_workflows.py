@@ -915,8 +915,10 @@ def mergify_policy_errors(root: Path) -> list[str]:
             missing.append(REVIEWED_GATED_CONDITION)
         if missing:
             errors.append(f".mergify.yml: {scope} is missing required conditions: {', '.join(missing)}")
-        if forbid_reviewed_gated and conditions & set(REVIEWED_GATED_CONDITIONS):
-            errors.append(f".mergify.yml: {scope} must not include {REVIEWED_GATED_CONDITION}")
+        if forbid_reviewed_gated:
+            for forbidden in REVIEWED_GATED_CONDITIONS:
+                if forbidden in conditions:
+                    errors.append(f".mergify.yml: {scope} must not include {forbidden}")
 
     queue_rules = config.get("queue_rules")
     if not isinstance(queue_rules, list) or not queue_rules:
