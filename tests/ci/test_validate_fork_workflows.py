@@ -466,6 +466,30 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
             errors,
         )
 
+    def test_app_scoped_reviewed_gated_condition_is_accepted_and_still_forbidden_in_merge(self) -> None:
+        root = self.make_root()
+        required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
+        admission = [*required, POLICY.REVIEWED_GATED_APP_CONDITION]
+        config = {
+            "queue_rules": [
+                {"name": "default", "queue_conditions": admission, "merge_conditions": required}
+            ],
+            "merge_protections_settings": {"auto_merge_conditions": admission},
+        }
+        path = root / ".mergify.yml"
+        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        self.assertEqual(POLICY.validate(root), [])
+        config["queue_rules"][0]["merge_conditions"] = admission
+        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
+        errors = POLICY.validate(root)
+        self.assertTrue(
+            any(
+                "queue_rules[0].merge_conditions must not include " + POLICY.REVIEWED_GATED_APP_CONDITION in e
+                for e in errors
+            ),
+            errors,
+        )
+
     def test_mergify_config_cannot_bypass_the_pinned_file(self) -> None:
         root = self.make_root()
         required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)

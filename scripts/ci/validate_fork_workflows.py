@@ -53,7 +53,12 @@ REQUIRED_MERGIFY_CONDITIONS = (
     "author = 0xble",
     "head-repo-full-name = 0xble/hindsight",
 )
+# The trusted default-branch validator judges candidate PRs, so a PR that rebinds
+# admission to the review App cannot pass while main accepts only the bare form.
+# Accept either until every checkout carries the App form, then keep only that one.
 REVIEWED_GATED_CONDITION = "check-success = landing/reviewed-gated"
+REVIEWED_GATED_APP_CONDITION = "check-success = @brianle-review/landing/reviewed-gated"
+REVIEWED_GATED_CONDITIONS = (REVIEWED_GATED_CONDITION, REVIEWED_GATED_APP_CONDITION)
 EXPECTED_NIGHTLY_TRIGGER = {"schedule": [{"cron": "53 6 * * *"}], "workflow_dispatch": None}
 FORBIDDEN_WORKFLOWS = {
     "deploy-docs.yml",
@@ -906,12 +911,14 @@ def mergify_policy_errors(root: Path) -> list[str]:
             return
         conditions = set(value)
         missing: list[str] = sorted(required - conditions)
-        if require_reviewed_gated and REVIEWED_GATED_CONDITION not in conditions:
+        if require_reviewed_gated and not conditions & set(REVIEWED_GATED_CONDITIONS):
             missing.append(REVIEWED_GATED_CONDITION)
         if missing:
             errors.append(f".mergify.yml: {scope} is missing required conditions: {', '.join(missing)}")
-        if forbid_reviewed_gated and REVIEWED_GATED_CONDITION in conditions:
-            errors.append(f".mergify.yml: {scope} must not include {REVIEWED_GATED_CONDITION}")
+        if forbid_reviewed_gated:
+            for forbidden in REVIEWED_GATED_CONDITIONS:
+                if forbidden in conditions:
+                    errors.append(f".mergify.yml: {scope} must not include {forbidden}")
 
     queue_rules = config.get("queue_rules")
     if not isinstance(queue_rules, list) or not queue_rules:
