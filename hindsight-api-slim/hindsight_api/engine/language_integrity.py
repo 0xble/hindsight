@@ -871,15 +871,30 @@ async def find_mismatches_safely(
     return result.mismatches if result is not None else ()
 
 
+# The directive is only emitted when every listed source shares one language, so each
+# extra code repeats the same fact. An observation can cite thousands of sources
+# (one bank had 2,890), and at ~25 tokens per ``<uuid>=en`` entry the full list alone
+# cost 73k tokens, enough to push a single-fact consolidation prompt past its context
+# limit. A bounded sample carries the same information.
+SOURCE_INSTRUCTION_MAX_CODES = 20
+
+
 def build_source_instruction(context: LanguageContext, source_keys: Sequence[str]) -> str:
-    """Return a prompt-tail directive when all requested sources share one language."""
+    """Return a prompt-tail directive when all requested sources share one language.
+
+    At most ``SOURCE_INSTRUCTION_MAX_CODES`` source codes are listed, then a count of the
+    rest, so the directive stays bounded however much evidence the batch cites.
+    """
 
     if _expected_source(context, tuple(source_keys)) is None:
         return ""
+    listed = source_keys[:SOURCE_INSTRUCTION_MAX_CODES]
+    omitted = len(source_keys) - len(listed)
+    codes = ", ".join(f"{key}={context.source_profiles[key].language}" for key in listed)
+    if omitted > 0:
+        codes += f", and {omitted} more sources in the same language"
     return (
         "\n\nLANGUAGE INTEGRITY: Preserve the source's language in every generated text field. "
         "Do not translate or switch languages unless the source explicitly requests translation. "
-        "Original-source language codes (stored generated facts may themselves have drifted): "
-        + ", ".join(f"{key}={context.source_profiles[key].language}" for key in source_keys)
-        + "."
+        "Original-source language codes (stored generated facts may themselves have drifted): " + codes + "."
     )
