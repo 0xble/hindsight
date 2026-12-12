@@ -528,7 +528,8 @@ async def mark_consolidated(
     which is what keeps a memory the LLM could not consolidate out of the queue. The failed
     stamp only lands on a source that is still unconsolidated: a concurrent job may have
     consolidated the same fact while this one failed it, and a failed fact never also
-    carries ``consolidated_at``. The consolidated stamp has no such guard, so it wins.
+    carries ``consolidated_at``. The consolidated stamp is unguarded and does not clear a
+    prior failed stamp.
 
     ``when=None`` clears the column rather than stamping it — that is how a source
     is requeued once the observation built on it is deleted. The clear keeps the

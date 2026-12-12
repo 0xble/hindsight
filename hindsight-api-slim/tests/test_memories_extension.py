@@ -388,6 +388,10 @@ class InMemoryMemories(MemoriesExtension):
             row = self.rows.get(str(unit_id))
             if row is None:
                 continue
+            # A failed stamp is a no-op on a source that is already consolidated (not failed):
+            # a failed fact never also carries `consolidated_at`, as Postgres guards it.
+            if failed and when is not None and row.consolidated_at is not None and row.unit_id not in self.failed:
+                continue
             # One timestamp for both markers (the row has one field); `failed` also records which.
             # Clearing (`when=None`) requeues: both go, as Postgres clears both columns.
             row.consolidated_at = when
@@ -1123,6 +1127,20 @@ async def test_mental_model_refresh_reads_memories_only_the_store_holds(memory, 
     assert refreshed["last_memory_seen_at"] is not None, "the watermark must advance past what was read"
 
     await memory.delete_bank(bank_id, request_context=request_context)
+
+
+async def test_a_failed_stamp_is_a_noop_on_a_consolidated_memory(restore_default_store):
+    """``mark_consolidated(failed=True)`` must never land on a source that is already consolidated."""
+    store = InMemoryMemories({})
+    done = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    store.rows["a"] = StoredMemory(unit_id="a", text="a", fact_type="world", consolidated_at=done)
+    store.rows["b"] = StoredMemory(unit_id="b", text="b", fact_type="world")
+    later = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+    await store.mark_consolidated(conn=None, fq_table=None, bank_id="x", unit_ids=["a", "b"], when=later, failed=True)
+
+    assert store.rows["a"].consolidated_at == done
+    assert [r.unit_id for r in await store.find_failed_consolidation(conn=None, fq_table=None, bank_id="x")] == ["b"]
 
 
 async def test_maintenance_passes_are_optional(restore_default_store):
