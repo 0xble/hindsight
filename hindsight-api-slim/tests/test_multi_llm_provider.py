@@ -305,6 +305,48 @@ async def test_named_pause_is_not_tried_even_as_last_resort(monkeypatch):
     assert a.calls == 2
 
 
+async def test_skipped_pause_and_new_reset_park_until_the_earlier_one(monkeypatch):
+    """Members skipped for a named pause count toward the earliest reset, not just new failures."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    a = FakeMember("a", RuntimeError("unused"))
+    b = FakeMember("b", ProviderRateLimitResetError(datetime.now(UTC) + timedelta(seconds=327), "try again in 327s"))
+    chain = _failover(a, b)
+    chain._retry_after_until[0] = clock[0] + 100
+
+    with pytest.raises(ProviderRateLimitResetError) as raised:
+        await chain.call(messages=[])
+    assert (a.calls, b.calls) == (0, 1)
+    assert raised.value.retry_at < datetime.now(UTC) + timedelta(seconds=101)
+
+
+async def test_success_dispatched_before_a_named_pause_does_not_cancel_it(monkeypatch):
+    """A call already in flight may succeed after another request recorded a named pause."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    a = FakeMember("a", "RA")
+    b = FakeMember("b", "RB")
+    chain = _failover(a, b)
+
+    original_call = a.call
+
+    async def call_then_pause_lands(**kwargs):
+        result = await original_call(**kwargs)
+        # Another request's failure of a lands while this call is still in flight.
+        chain._cool_down(
+            0, ProviderRateLimitResetError(datetime.now(UTC) + timedelta(seconds=327), "try again in 327s")
+        )
+        return result
+
+    a.call = call_then_pause_lands
+    assert (await chain.call(messages=[])).content == "RA"
+
+    # The stale success did not erase the pause: the next request goes to b, not a.
+    clock[0] += 60
+    assert (await chain.call(messages=[])).content == "RB"
+    assert a.calls == 1
+
+
 async def test_cooling_member_is_still_tried_when_the_rest_fail(monkeypatch):
     monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: 1000.0)
     a = FakeMember("a", RuntimeError("a down"))
