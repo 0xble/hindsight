@@ -25,7 +25,7 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -206,10 +206,41 @@ class CodexStreamError(aiohttp.ClientPayloadError):
     tool call" (#5505). Like :class:`CodexRunawayStreamError`, it is a
     ``ClientPayloadError`` so ``call()`` retries it with backoff and
     ``remote_retry`` treats it as transient.
+
+    ``retry_after`` is the pause the backend named in the event ("try again in 327s"), so a
+    caller that can wait honors it instead of guessing.
     """
+
+    def __init__(self, message: str, *, retry_after: float | None = None) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 _SSE_FAILURE_EVENTS = frozenset({"error", "response.failed"})
+
+
+# "try again in 327s", "retry after 5 minutes": the pause a stream failure names in its
+# message, since a 200-then-error stream carries no Retry-After header.
+_RETRY_AFTER_IN_TEXT = re.compile(
+    r"(?:try again in|retry after|retry in)\s+(\d+(?:\.\d+)?)\s*(s(?:ec(?:ond)?s?)?|m(?:in(?:ute)?s?)?|h(?:ours?)?)\b",
+    re.IGNORECASE,
+)
+
+
+def _retry_after_from_text(message: str | None) -> float | None:
+    """Seconds the backend's message asks us to wait, or None when it names none."""
+    if not message:
+        return None
+    match = _RETRY_AFTER_IN_TEXT.search(message)
+    if match is None:
+        return None
+    amount = float(match.group(1))
+    unit = match.group(2).lower()
+    if unit.startswith("h"):
+        amount *= 3600
+    elif unit.startswith("m"):
+        amount *= 60
+    return amount if amount > 0 else None
 
 
 def _raise_on_sse_failure(event_type: str | None, data: Any) -> None:
@@ -223,7 +254,10 @@ def _raise_on_sse_failure(event_type: str | None, data: Any) -> None:
         error = data["response"].get("error") or {}
     code = error.get("code") if isinstance(error, dict) else None
     message = error.get("message") if isinstance(error, dict) else None
-    raise CodexStreamError(f"Codex backend failed the response ({event_type}): {code}: {message or data}")
+    raise CodexStreamError(
+        f"Codex backend failed the response ({event_type}): {code}: {message or data}",
+        retry_after=_retry_after_from_text(message),
+    )
 
 
 class _IncompleteDetails(BaseModel):
@@ -794,6 +828,33 @@ class CodexLLM(LLMInterface):
 
                 return LLMCallResult(content=result, usage=token_usage)
 
+            except CodexStreamError as e:
+                # A pause the stream named ("try again in 327s") that outlasts this call's own
+                # backoff cannot be waited out here: retrying now only re-hits the overload the
+                # backend just reported. Hand it up as the member's pause, so the chain skips
+                # this route until the backend says it can serve and the caller parks until then.
+                if e.retry_after is not None and e.retry_after > max_backoff:
+                    raise ProviderRateLimitResetError(
+                        retry_at=datetime.now(UTC) + timedelta(seconds=e.retry_after),
+                        message=str(e),
+                    ) from e
+                if attempt < max_retries:
+                    backoff = min(initial_backoff * (2**attempt), max_backoff)
+                    logger.warning(
+                        f"Codex stream error (attempt {attempt + 1}/{max_retries + 1}), retrying in {backoff}s: {e}"
+                    )
+                    record_retried_attempt(
+                        provider=self.provider,
+                        model=self.model,
+                        scope=scope,
+                        messages=messages,
+                        error=e,
+                        started=attempt_started,
+                    )
+                    await asyncio.sleep(backoff)
+                    attempt += 1
+                    continue
+                raise
             except UpstreamHTTPError as e:
                 status_code = e.status_code
 

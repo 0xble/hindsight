@@ -29,7 +29,9 @@ cooldown. Failing again doubles the cooldown (capped at an hour). A success ends
 it, but the doubling only resets once the member has stayed healthy for as long as
 its last cooldown: a provider that answers once and then sheds load again backs
 off further instead of starting over. A cooling member is only deprioritized,
-never removed, so a request still reaches it when every other member fails too.
+never removed, so a request still reaches it when every other member fails too. A pause
+the member itself named (a Retry-After, or "try again in Ns") outranks that cooldown:
+the member is not tried at all, even as last resort, until the pause ends.
 
 Batch retain runs on the **first batch-capable member** in declared order (see
 ``batch_provider_impl``), which need not be the primary; once selected, the whole
@@ -44,6 +46,7 @@ import random
 import threading
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from ..config import LLM_STRATEGY_FAILOVER, LLM_STRATEGY_METADATA, LLMStrategyConfig
@@ -144,6 +147,9 @@ class MultiLLMProvider:
         self._failures: dict[int, int] = {}
         self._cooldown_until: dict[int, float] = {}
         self._last_cooldown: dict[int, float] = {}
+        # A pause the member itself named (a Retry-After or "try again in Ns"), which outranks
+        # the failure cooldown: the member must not be tried again before it says it can serve.
+        self._retry_after_until: dict[int, float] = {}
         self._recovered_at: dict[int, float] = {}
         # Members whose cooldown ended and which one request is now probing.
         self._probing: set[int] = set()
@@ -176,13 +182,17 @@ class MultiLLMProvider:
         # (stable sort keeps the relative order within each group).
         return sorted(order, key=self._deferred)
 
+    def _unavailable_until(self, idx: int) -> float:
+        """When ``idx`` may be tried again: the later of its failure cooldown and its own pause."""
+        return max(self._cooldown_until.get(idx, 0.0), self._retry_after_until.get(idx, 0.0))
+
     def _deferred(self, idx: int) -> int:
         """How far back ``idx`` goes in the order for a new request: 0 healthy, 1 cooling, 2 probing."""
         # Cooldown over, last outcome a failure: one request probes, the rest wait on it,
         # even behind a member that is still cooling, so the probe is not piled onto.
         if idx in self._probing:
             return 2
-        return 1 if self._cooldown_until.get(idx, 0.0) > time.monotonic() else 0
+        return 1 if self._unavailable_until(idx) > time.monotonic() else 0
 
     def _claim_probe(self, idx: int) -> bool:
         """Whether this request is the one to probe ``idx`` after its cooldown.
@@ -191,14 +201,21 @@ class MultiLLMProvider:
         still cooling is not the probe, so it must not hold the slot and push the
         member behind the others once its cooldown does end.
         """
-        until = self._cooldown_until.get(idx)
-        if until is None or until > time.monotonic() or idx in self._probing:
+        until = self._unavailable_until(idx)
+        # No pause recorded, or one still running: nothing to probe.
+        if until == 0.0 or until > time.monotonic() or idx in self._probing:
             return False
         self._probing.add(idx)
         return True
 
-    def _cool_down(self, idx: int) -> float:
+    def _cool_down(self, idx: int, exc: BaseException | None = None) -> float:
         """Record a failure of member ``idx``; return its cooldown in seconds."""
+        # A pause the member itself named (a Retry-After, or "try again in 327s") outranks the
+        # failure cooldown and is recorded even when no cooldown is configured: the member must
+        # not be offered more work before it says it can serve (#6656).
+        if isinstance(exc, ProviderRateLimitResetError):
+            named = time.monotonic() + max(0.0, (exc.retry_at - datetime.now(UTC)).total_seconds())
+            self._retry_after_until[idx] = max(self._retry_after_until.get(idx, 0.0), named)
         base = self._strategy.cooldown_seconds
         if not base or len(self._members) == 1:
             return 0.0
@@ -206,8 +223,8 @@ class MultiLLMProvider:
         # Already cooling: concurrent in-flight calls (or a last-resort try) failing
         # together are one outage, not several, so only a failure after the
         # cooldown ended doubles it. Otherwise a burst would jump straight to the cap.
-        if self._cooldown_until.get(idx, 0.0) > now:
-            return self._cooldown_until[idx] - now
+        if self._unavailable_until(idx) > now:
+            return self._unavailable_until(idx) - now
         recovered_at = self._recovered_at.pop(idx, None)
         if recovered_at is not None and now - recovered_at >= self._last_cooldown.get(idx, 0.0):
             self._failures.pop(idx, None)
@@ -219,7 +236,9 @@ class MultiLLMProvider:
 
     def _recover(self, idx: int) -> bool:
         """Record a success of member ``idx``; whether it ended a cooldown."""
-        if self._cooldown_until.pop(idx, None) is None:
+        cooling = self._cooldown_until.pop(idx, None)
+        paused = self._retry_after_until.pop(idx, None)
+        if cooling is None and paused is None:
             return False
         self._recovered_at[idx] = time.monotonic()
         return True
@@ -261,8 +280,24 @@ class MultiLLMProvider:
     ) -> Any:
         failures: list[BaseException] = []
         rejected: Any = None
+        paused_until: list[float] = []
         for position, idx in enumerate(order):
             member = self._members[idx]
+            # A member that named its own pause is not tried at all, not even as last resort:
+            # sorting it last still sends it the work the chain has left, which is how an
+            # explicitly overloaded route keeps being asked to serve (#6656).
+            named_until = self._retry_after_until.get(idx, 0.0)
+            if named_until > time.monotonic():
+                paused_until.append(named_until)
+                logger.warning(
+                    "LLM member %d (%s/%s) asked to be retried later; skipping it for %.0fs more on %s",
+                    idx,
+                    member.provider,
+                    member.model,
+                    named_until - time.monotonic(),
+                    method_name,
+                )
+                continue
             if self._claim_probe(idx):
                 probes.add(idx)
             try:
@@ -290,7 +325,7 @@ class MultiLLMProvider:
                     raise
                 failures.append(e)
                 remaining = len(order) - position - 1
-                cooldown = self._cool_down(idx)
+                cooldown = self._cool_down(idx, e)
                 logger.warning(
                     "LLM member %d (%s/%s) failed on %s: %s%s%s",
                     idx,
@@ -309,15 +344,23 @@ class MultiLLMProvider:
         # own handling of an unusable reply applies, as it would without a chain.
         if rejected is not None:
             return rejected
-        assert failures  # the loop ran at least once
-        # A member that failed without a reset time may work on the next plain retry, so
-        # its error wins. When every member is rate-limited until a known time, raise the
-        # earliest reset: the caller parks the operation until then, and one member is
-        # usable again at that point. Try order must not decide how long we wait.
+        # A member that failed without a named pause may work on the next plain retry, so
+        # its error wins. When every member is paused until a time it named, raise the
+        # earliest: the caller parks the operation until then, and one member can serve
+        # again at that point. Try order must not decide how long we wait (#7102).
         resets = [e for e in failures if isinstance(e, ProviderRateLimitResetError)]
         if len(resets) < len(failures):
             raise next(e for e in reversed(failures) if not isinstance(e, ProviderRateLimitResetError))
-        raise min(resets, key=lambda e: e.retry_at)
+        if resets:
+            raise min(resets, key=lambda e: e.retry_at)
+        # Every member is inside a pause it named: park the caller until the earliest one
+        # ends rather than dropping the work or asking an overloaded route to serve.
+        if paused_until:
+            raise ProviderRateLimitResetError(
+                retry_at=datetime.now(UTC) + timedelta(seconds=min(paused_until) - time.monotonic()),
+                message="every LLM member is inside a pause it named",
+            )
+        raise AssertionError("unreachable: no member failed, was rejected or was paused")
 
     async def call(
         self, messages: list[dict[str, Any]], accept_reply: Callable[[Any], bool] | None = None, **kwargs: Any

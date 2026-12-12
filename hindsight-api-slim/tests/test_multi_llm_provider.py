@@ -271,6 +271,40 @@ def test_cooldown_jitter_stays_within_a_quarter(monkeypatch):
     assert all(1.0 <= multi_llm._jitter() <= 1.25 for _ in range(200))
 
 
+async def test_named_pause_is_not_tried_even_as_last_resort(monkeypatch):
+    """A member that named its own pause ("try again in 327s") is not sent more work
+    before it ends, even when every other member fails (#6656)."""
+    from datetime import UTC, datetime, timedelta
+
+    from hindsight_api.engine.llm_interface import ProviderRateLimitResetError
+
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    pause = ProviderRateLimitResetError(
+        retry_at=datetime.now(UTC) + timedelta(seconds=327), message="try again in 327s"
+    )
+    a = FakeMember("a", pause)
+    b = FakeMember("b", RuntimeError("fallback down"))
+    chain = _failover(a, b)
+
+    with pytest.raises(RuntimeError, match="fallback down"):
+        await chain.call(messages=[])
+    assert (a.calls, b.calls) == (1, 1)
+
+    # 60s later the failure cooldown would have let a last-resort try through; the named
+    # pause has not ended, so a is not called and the fallback's error is what surfaces.
+    clock[0] += 60
+    with pytest.raises(RuntimeError, match="fallback down"):
+        await chain.call(messages=[])
+    assert a.calls == 1
+
+    # Once the pause ends, a is probed again.
+    clock[0] += 300
+    a.behavior = "RA"
+    assert (await chain.call(messages=[])).content == "RA"
+    assert a.calls == 2
+
+
 async def test_cooling_member_is_still_tried_when_the_rest_fail(monkeypatch):
     monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: 1000.0)
     a = FakeMember("a", RuntimeError("a down"))
