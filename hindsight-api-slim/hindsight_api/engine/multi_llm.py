@@ -235,6 +235,10 @@ class MultiLLMProvider:
 
     def _recover(self, idx: int) -> bool:
         """Record a success of member ``idx``; whether it ended a cooldown."""
+        # A call dispatched before another request recorded a named pause can still succeed:
+        # that success must not cancel a pause which has not ended.
+        if self._retry_after_until.get(idx, 0.0) > time.monotonic():
+            return False
         cooling = self._cooldown_until.pop(idx, None)
         paused = self._retry_after_until.pop(idx, None)
         if cooling is None and paused is None:
@@ -324,15 +328,19 @@ class MultiLLMProvider:
         resets = [e for e in failures if isinstance(e, ProviderRateLimitResetError)]
         if len(resets) < len(failures):
             raise next(e for e in reversed(failures) if not isinstance(e, ProviderRateLimitResetError))
-        if resets:
-            raise min(resets, key=lambda e: e.retry_at)
-        # Every member is inside a pause it named: park the caller until the earliest one
-        # ends rather than dropping the work or asking an overloaded route to serve.
+        # Every member is inside a pause it named, whether skipped now or failing now with a
+        # reset: park the caller until the earliest one ends rather than dropping the work or
+        # asking an overloaded route to serve.
+        earliest = min(resets, key=lambda e: e.retry_at) if resets else None
         if paused_until:
-            raise ProviderRateLimitResetError(
-                retry_at=datetime.now(UTC) + timedelta(seconds=min(paused_until) - time.monotonic()),
-                message="every LLM member is inside a pause it named",
-            )
+            skipped_at = datetime.now(UTC) + timedelta(seconds=min(paused_until) - time.monotonic())
+            if earliest is None or skipped_at < earliest.retry_at:
+                raise ProviderRateLimitResetError(
+                    retry_at=skipped_at,
+                    message="every LLM member is inside a pause it named",
+                )
+        if earliest is not None:
+            raise earliest
         raise AssertionError("unreachable: no member failed or was paused")
 
     async def call(self, messages: list[dict[str, Any]], **kwargs: Any) -> Any:
