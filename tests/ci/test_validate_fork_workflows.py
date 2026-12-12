@@ -289,7 +289,26 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
                 self.assertEqual(evaluate(parsed.body), runs)
 
         qualification = gate["jobs"]["qualification"]
-        self.assertEqual(qualification["if"], "always()")
+        qualification_condition = qualification["if"].removeprefix("${{").removesuffix("}}").strip()
+        # An ordinary draft cannot merge, so the aggregate stays skipped there instead of
+        # failing the required check. Every head that can merge still aggregates.
+        for draft, author, runs in (
+            (True, "contributor", False),
+            (True, "mergify[bot]", True),
+            (False, "contributor", True),
+            (False, "mergify[bot]", True),
+        ):
+            with self.subTest(qualification_draft=draft, author=author):
+                expression = qualification_condition.replace("always()", "True")
+                for atom, value in (
+                    ("github.event_name != 'pull_request'", False),
+                    ("!github.event.pull_request.draft", not draft),
+                    ("github.event.pull_request.user.login == 'mergify[bot]'", author == "mergify[bot]"),
+                ):
+                    self.assertIn(atom, expression)
+                    expression = expression.replace(atom, str(value))
+                parsed = ast.parse(expression.replace("||", " or ").replace("&&", " and "), mode="eval")
+                self.assertEqual(evaluate(parsed.body), runs)
         self.assertEqual(qualification["needs"], ["gate"])
         self.assertEqual(qualification["steps"][0]["env"]["GATE_RESULT"], "${{ needs.gate.result }}")
         command = qualification["steps"][0]["run"]
