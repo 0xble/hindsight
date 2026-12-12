@@ -62,6 +62,13 @@ baseline. Keep these paths upstream-owned rather than adding parallel fork fixes
 Fork CI runs the upstream Codex/provider quota-deferral, cancellation, worker,
 and operation-status regressions alongside retained-patch regressions.
 
+## Switch by hand
+
+1. Why gated: promotion restarts the live memory service and can run schema migrations against the production database. Merge to `main` never deploys it. Source landing, release staging and runtime activation stay separate stages.
+2. Staged deploy: build the exact published fork SHA into `~/.hindsight/releases/<full-sha>` with `UV_PROJECT_ENVIRONMENT=<release>/venv uv sync --frozen --package hindsight-api --no-editable --no-dev` run in a `git archive` extract of that SHA at `<release>/source`, and write `release-manifest.json` beside `source/` and `venv/`. Staging leaves the `~/.hindsight/current` symlink and the running service alone. After approval, back up the database, repoint `current` to `releases/<full-sha>/venv` atomically with a temporary symlink and `mv -fh`, then `launchctl kickstart -k gui/$(id -u)/com.brianle.hindsight-hermes`. The wrapper `~/.local/bin/hindsight-hermes-service` execs `~/.hindsight/current/bin/hindsight-api`. Verify as in the promotion job, including SHA, health and a recall canary.
+3. Approver: Brian.
+4. Revert: no single revert command exists. Nearest safe fallback is to repoint `current` to the prior release's `venv` the same way, kickstart the same launchd label, and re-verify. Never roll the database back blindly. Restore from a validated backup only when migration evidence shows it is needed and safe. Source rollback stays a reviewed revert PR.
+
 ## Update and verify
 
 Every maintenance run fetches `origin` and `upstream` separately and reconciles
