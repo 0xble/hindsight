@@ -525,7 +525,11 @@ async def mark_consolidated(
     """Stamp (or clear, with ``when=None``) the consolidated marker on sources.
 
     ``failed`` writes ``consolidation_failed_at`` instead of ``consolidated_at``,
-    which is what keeps a memory the LLM could not consolidate out of the queue.
+    which is what keeps a memory the LLM could not consolidate out of the queue. The failed
+    stamp only lands on a source that is still unconsolidated: a concurrent job may have
+    consolidated the same fact while this one failed it, and a failed fact never also
+    carries ``consolidated_at``. The consolidated stamp is unguarded and does not clear a
+    prior failed stamp.
 
     ``when=None`` clears the column rather than stamping it — that is how a source
     is requeued once the observation built on it is deleted. The clear keeps the
@@ -543,7 +547,12 @@ async def mark_consolidated(
     if not ids:
         return
     column = "consolidation_failed_at" if failed else "consolidated_at"
-    guard = "" if when is not None else " AND fact_type IN ('experience', 'world')"
+    if when is None:
+        guard = " AND fact_type IN ('experience', 'world')"
+    elif failed:
+        guard = " AND consolidated_at IS NULL"
+    else:
+        guard = ""
     await conn.execute(
         f"""
         UPDATE {fq_table("memory_units")}
