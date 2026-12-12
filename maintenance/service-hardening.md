@@ -109,6 +109,47 @@ it does not merge separate guard lineage into an ordinary exact twin.
 - **Retire when:** Released upstream orders both lock paths or retries consolidation
   deadlocks, and passes this regression.
 
+## HINDSIGHT-012: Named retry pauses outrank the failover chain's cooldown order
+
+- **Status:** Active
+- **Behavior:** A chain member that names its own pause (a `Retry-After`, a
+  quota reset, or a Codex stream failure saying "try again in Ns" that outlasts
+  the call's own backoff) is not tried again before that pause ends, even as the
+  last resort. Sorting a cooling member last still sent it whatever work the
+  chain had left, so an explicitly overloaded route kept being asked to serve.
+  Healthy and plain-cooling members keep their existing order, so measured
+  fallback availability is unchanged and no route is added or reordered. When
+  every member is inside a named pause, the earliest reset is raised as
+  `ProviderRateLimitResetError`, which the worker parks without spending a retry,
+  so queued work is deferred rather than failed or dropped. Concurrent requests
+  read the same per-member pause, so a burst cannot probe past it.
+- **Surfaces:** `engine/multi_llm.py`, `engine/providers/codex_llm.py`,
+  `tests/test_multi_llm_provider.py`, `tests/test_codex_stream_failure.py`
+- **Related upstream:** [#7102](https://github.com/hindsightai/hindsight/pull/7102)
+  (earliest reset wins when every member is limited), adopted unchanged in
+  release v1.3.1. [#7191](https://github.com/hindsightai/hindsight/pull/7191)
+  retries ChatGPT overload failures. Neither enforces a pause for a member that
+  is merely sorted last, and upstream `main` has no Codex stream pause parsing,
+  checked 2026-12-11.
+- **Upstream issue:** None after checked 2026-12-11
+- **Upstream PR:** None after checked 2026-12-11
+- **Regression:** `uv run --frozen pytest tests/test_multi_llm_provider.py tests/test_codex_stream_failure.py tests/test_codex_quota_reset_defer.py tests/test_provider_quota_reset_defer.py`
+- **Rollback:** Revert this scoped change; no data or routing rollback is needed.
+- **Retire when:** Released upstream skips a member inside a pause it named and
+  parks the caller when all members are paused, and passes this regression.
+
+## HINDSIGHT-013: Row-lock order across link insert and document replacement
+
+- **Status:** Adopted from upstream, not a fork patch.
+- **Source:** [#7322](https://github.com/hindsightai/hindsight/pull/7322)
+  (`dcfd4b767a294291bdbe03141044596fda6ef30a`, closes #7217), released in v1.3.2,
+  cherry-picked onto the fork with no adaptation. It takes memory rows in
+  ascending id order on the link-insert, document-replace, chunk-delete and
+  entity-stat paths, so a graph insert holding `FOR KEY SHARE` on an endpoint
+  cannot cycle against a replacement deleting that memory.
+- **Regression:** `uv run --frozen pytest tests/test_retain_lock_order_deadlocks.py tests/test_chunk_storage_delete_ordering.py tests/test_memory_links_to_unit_id_concurrent_delete.py`
+- **Retire when:** The fork's accepted baseline contains v1.3.2 or later.
+
 ## HINDSIGHT-008: Worker shutdown and test-process isolation
 
 - **Status:** Active

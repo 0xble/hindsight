@@ -244,6 +244,9 @@ PATCH_REGRESSIONS=(
   tests/test_audit_log.py
   tests/test_bank_validator_coverage.py
   tests/test_retain_tag_change_observations.py
+  tests/test_retain_lock_order_deadlocks.py
+  tests/test_multi_llm_provider.py
+  tests/test_codex_stream_failure.py
 )
 
 OFFLINE_MARKERS="not oracle and not hs_llm_mat and not hs_llm_core and not integration and not slow"
