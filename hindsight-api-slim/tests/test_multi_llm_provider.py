@@ -5,10 +5,12 @@ a sentinel or raise a chosen exception. No real providers / network.
 """
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
 from hindsight_api.config import LLMStrategyConfig
+from hindsight_api.engine.llm_interface import ProviderRateLimitResetError
 from hindsight_api.engine.llm_wrapper import OutputTooLongError
 from hindsight_api.engine.multi_llm import (
     MultiLLMProvider,
@@ -94,6 +96,26 @@ async def test_failover_reraises_last_exception_when_all_fail():
     with pytest.raises(ValueError, match="last"):
         await _failover(a, b).call(messages=[])
     assert (a.calls, b.calls) == (1, 1)
+
+
+def _reset_at(hours: int) -> ProviderRateLimitResetError:
+    return ProviderRateLimitResetError(datetime(2026, 1, 1, tzinfo=UTC) + timedelta(hours=hours), f"reset in {hours}h")
+
+
+async def test_all_rate_limited_raises_the_earliest_reset():
+    # Member tried last resets latest; the deferral must still use the earliest reset (#6856).
+    a = FakeMember("a", _reset_at(2))
+    b = FakeMember("b", _reset_at(72))
+    with pytest.raises(ProviderRateLimitResetError, match="reset in 2h"):
+        await _failover(a, b).call(messages=[])
+
+
+async def test_transient_failure_wins_over_a_rate_limit_reset():
+    # One member failed without a reset time, so a plain retry may succeed: don't park.
+    a = FakeMember("a", RuntimeError("blip"))
+    b = FakeMember("b", _reset_at(72))
+    with pytest.raises(RuntimeError, match="blip"):
+        await _failover(a, b).call(messages=[])
 
 
 async def test_call_with_tools_fails_over_too():
@@ -247,6 +269,82 @@ def test_cooldown_jitter_stays_within_a_quarter(monkeypatch):
 
     monkeypatch.undo()
     assert all(1.0 <= multi_llm._jitter() <= 1.25 for _ in range(200))
+
+
+async def test_named_pause_is_not_tried_even_as_last_resort(monkeypatch):
+    """A member that named its own pause ("try again in 327s") is not sent more work
+    before it ends, even when every other member fails (#6656)."""
+    from datetime import UTC, datetime, timedelta
+
+    from hindsight_api.engine.llm_interface import ProviderRateLimitResetError
+
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    pause = ProviderRateLimitResetError(
+        retry_at=datetime.now(UTC) + timedelta(seconds=327), message="try again in 327s"
+    )
+    a = FakeMember("a", pause)
+    b = FakeMember("b", RuntimeError("fallback down"))
+    chain = _failover(a, b)
+
+    with pytest.raises(RuntimeError, match="fallback down"):
+        await chain.call(messages=[])
+    assert (a.calls, b.calls) == (1, 1)
+
+    # 60s later the failure cooldown would have let a last-resort try through; the named
+    # pause has not ended, so a is not called and the fallback's error is what surfaces.
+    clock[0] += 60
+    with pytest.raises(RuntimeError, match="fallback down"):
+        await chain.call(messages=[])
+    assert a.calls == 1
+
+    # Once the pause ends, a is probed again.
+    clock[0] += 300
+    a.behavior = "RA"
+    assert (await chain.call(messages=[])).content == "RA"
+    assert a.calls == 2
+
+
+async def test_skipped_pause_and_new_reset_park_until_the_earlier_one(monkeypatch):
+    """Members skipped for a named pause count toward the earliest reset, not just new failures."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    a = FakeMember("a", RuntimeError("unused"))
+    b = FakeMember("b", ProviderRateLimitResetError(datetime.now(UTC) + timedelta(seconds=327), "try again in 327s"))
+    chain = _failover(a, b)
+    chain._retry_after_until[0] = clock[0] + 100
+
+    with pytest.raises(ProviderRateLimitResetError) as raised:
+        await chain.call(messages=[])
+    assert (a.calls, b.calls) == (0, 1)
+    assert raised.value.retry_at < datetime.now(UTC) + timedelta(seconds=101)
+
+
+async def test_success_dispatched_before_a_named_pause_does_not_cancel_it(monkeypatch):
+    """A call already in flight may succeed after another request recorded a named pause."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    a = FakeMember("a", "RA")
+    b = FakeMember("b", "RB")
+    chain = _failover(a, b)
+
+    original_call = a.call
+
+    async def call_then_pause_lands(**kwargs):
+        result = await original_call(**kwargs)
+        # Another request's failure of a lands while this call is still in flight.
+        chain._cool_down(
+            0, ProviderRateLimitResetError(datetime.now(UTC) + timedelta(seconds=327), "try again in 327s")
+        )
+        return result
+
+    a.call = call_then_pause_lands
+    assert (await chain.call(messages=[])).content == "RA"
+
+    # The stale success did not erase the pause: the next request goes to b, not a.
+    clock[0] += 60
+    assert (await chain.call(messages=[])).content == "RB"
+    assert a.calls == 1
 
 
 async def test_cooling_member_is_still_tried_when_the_rest_fail(monkeypatch):

@@ -79,3 +79,30 @@ async def test_a_content_filter_block_is_a_refusal_sent_once():
                 max_backoff=0,
             )
         assert server.call_count == 1
+
+
+async def test_overloaded_stream_naming_a_long_pause_defers_instead_of_retrying():
+    """A stream that says "try again in 327s" is longer than the call's retry budget, so it
+    becomes the chain's pause signal rather than another immediate retry (#6656)."""
+    from datetime import UTC, datetime
+
+    from hindsight_api.engine.llm_interface import ProviderRateLimitResetError
+
+    paused = (
+        "event: error\n"
+        'data: {"type":"service_unavailable_error","code":"server_is_overloaded",'
+        '"message":"The server is overloaded. Please try again in 327s."}\n\n'
+    )
+    llm = _build_llm()
+    with stub_codex_stream(llm, CodexReply(text=paused)) as server:
+        with pytest.raises(ProviderRateLimitResetError) as exc_info:
+            await llm.call(
+                messages=[{"role": "user", "content": "extract"}],
+                response_format=_Facts,
+                max_retries=1,
+                initial_backoff=0,
+                max_backoff=60,
+            )
+        # One try, not the budget's two: retrying inside the call would re-hit the overload.
+        assert server.call_count == 1
+    assert exc_info.value.retry_at > datetime.now(UTC)
