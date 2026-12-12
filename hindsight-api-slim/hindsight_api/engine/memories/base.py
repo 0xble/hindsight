@@ -2213,7 +2213,8 @@ class MemoriesExtension(Extension, ABC):
         """Stamp (or clear, with ``when=None``) the consolidated marker on sources.
 
         ``failed`` stamps the failure marker instead, so a memory the LLM could
-        not consolidate is not retried forever.
+        not consolidate is not retried forever. It must be a no-op on a source that
+        already carries ``consolidated_at``: a failed memory never also carries it.
 
         This is scheduler state, not an edit: it must leave the memory's
         ``updated_at`` alone (see :data:`META_UPDATED_AT`).
