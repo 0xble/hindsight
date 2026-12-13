@@ -32,7 +32,7 @@ transaction rollback. Keep the existing ordered Oracle source fences.
 From `hindsight-api-slim`, run:
 
 ```bash
-heavy-slot --label hindsight-v110-fold-routing -- uv run --frozen --extra all pytest -n 1 tests/test_consolidation_fold_fallback.py tests/test_consolidation_scope_parallelism.py tests/test_consolidation_deadlock_order.py tests/test_consolidation_dedup.py
+uv run --frozen --extra all pytest -n 1 tests/test_consolidation_fold_fallback.py tests/test_consolidation_scope_parallelism.py tests/test_consolidation_deadlock_order.py tests/test_consolidation_dedup.py
 ```
 
 The single xdist worker owns a uniquely named disposable pg0 instance on a free

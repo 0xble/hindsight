@@ -50,7 +50,7 @@ alongside confirmed-failure recovery and idempotent resubmission.
 From `hindsight-integrations/coding-agents`, run:
 
 ```bash
-heavy-slot --label hindsight-v110-chat-recovery -- npm test -- src/core/chat.test.ts
+npm test -- src/core/chat.test.ts
 ```
 
 Keep the existing full package tests, build and typecheck in `bin/ci`. The focused
