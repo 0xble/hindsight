@@ -109,6 +109,12 @@ output. Keep all provider-call counts, stable totals, child spans and complete
 private-payload exclusions; removed provider-native `tool_calls` metadata is not
 the completion signal for v1.2.0.
 
+The default text2date analyzer uses a persistent subprocess on public reads.
+Private reads use the existing in-process Dateparser analyzer instead, without
+sending the query through that subprocess. Exact-type checks still reject
+unrecognized analyzers. The sink regression forbids entry to the subprocess
+path, and the real-server private-read story checks the default configuration.
+
 When adopting a released upstream equivalent, check every sink and dispatch
 boundary above, capability negotiation and generated SDK compatibility. Retire
 the fork implementation only when that release passes the same focused and

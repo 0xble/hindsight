@@ -20,6 +20,7 @@ from hindsight_api.engine.temporal_periods import (
     extract_period,
     is_embedded_cjk_dateparser_match,
 )
+from hindsight_api.private_reads import is_private_read
 
 # Type only: importing text2date pulls in numpy (~100 ms), so load() imports it on first use.
 if TYPE_CHECKING:
@@ -318,6 +319,9 @@ class Text2DateQueryAnalyzer(QueryAnalyzer):
                 self._parser = parser
 
     def analyze(self, query: str, reference_date: datetime | None = None) -> QueryAnalysis:
+        if is_private_read():
+            # Do not send private queries to the long-lived parser child.
+            return DateparserQueryAnalyzer().analyze(query, reference_date)
         if reference_date is None:
             reference_date = default_reference_date()
         self.load()

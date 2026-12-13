@@ -77,7 +77,7 @@ def check_private_read_retrieval(memory: MemoryEngine) -> None:
         RemoteTEIEmbeddings,
         ZeroEntropyEmbeddings,
     )
-    from .query_analyzer import DateparserQueryAnalyzer, TransformerQueryAnalyzer
+    from .query_analyzer import DateparserQueryAnalyzer, Text2DateQueryAnalyzer, TransformerQueryAnalyzer
     from .search.reranking import CrossEncoderReranker
 
     require_private_component(
@@ -93,7 +93,9 @@ def check_private_read_retrieval(memory: MemoryEngine) -> None:
             ZeroEntropyEmbeddings,
         ),
     )
-    require_private_component(memory.query_analyzer, (DateparserQueryAnalyzer, TransformerQueryAnalyzer))
+    require_private_component(
+        memory.query_analyzer, (DateparserQueryAnalyzer, Text2DateQueryAnalyzer, TransformerQueryAnalyzer)
+    )
     require_private_component(memory._cross_encoder_reranker, (CrossEncoderReranker,))
     encoder = memory._cross_encoder_reranker.cross_encoder
     supported = (
