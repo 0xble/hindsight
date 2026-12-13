@@ -1745,15 +1745,16 @@ class KnowledgeService:
             pending = [d for d in docs if d.work.document_id not in committed]
             for d in pending:
                 await self._delete_keys(d.media_keys)
-            # An embedder still rate-limiting is deferred by the worker, not failed (worker/backpressure.py),
-            # so its documents stay on their way whatever the retries left.
-            from ..worker.backpressure import is_store_backpressure, is_upstream_rate_limit
+            # A store shedding the write is deferred by the worker, not failed (worker/backpressure.py), so its
+            # documents stay on their way whatever the retries left. An embedder still answering 429 is not: it
+            # spends a retry like a retain's does, so a quota that never clears (a spend cap) fails (#7043).
+            from ..worker.backpressure import is_store_backpressure
 
             # A ValueError is permanent (the engine marks the operation failed without a retry, e.g. a
             # write at another vector size than the bank's): left pending, its documents would wait for
             # a retry that never comes.
             permanent = isinstance(exc, ValueError)
-            on_its_way = not permanent and (retries_left or is_upstream_rate_limit(exc) or is_store_backpressure(exc))
+            on_its_way = not permanent and (retries_left or is_store_backpressure(exc))
             status: DocumentStatus = "pending" if on_its_way else "failed"
             note = f"retrying after: {exc!r}" if on_its_way else repr(exc)
             await self.store.set_statuses(
@@ -2589,7 +2590,7 @@ async def documents_for_memory_bank(
     # behalf: the validator must see the caller (``internal=False``), not a background job it would
     # let through. ``sub_operation`` marks it as part of the reflect the caller is already accounted
     # for, so a metering extension does not charge these linked searches a second time.
-    caller = replace(request_context, internal=False, sub_operation=True)
+    caller = request_context.derive(internal=False, sub_operation=True)
     try:
         return await _linked_documents(engine, bank_id, linked, query, max_tokens, filters, caller)
     except Exception as exc:
@@ -2667,6 +2668,16 @@ def _sentence_vectors(text: str, title: str | None) -> list[_Embedding]:
     ]
 
 
+_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def _is_hash(token: str) -> bool:
+    """8+ hex characters whose letters and digits alternate more than once (``0002c6eafa15...``)."""
+    return bool(re.fullmatch(r"[0-9a-fA-F]{8,}", token)) and bool(
+        re.search(r"\d[a-fA-F]+\d|[a-fA-F]\d+[a-fA-F]", token)
+    )
+
+
 def _title_hint(document: KnowledgeDocument) -> str | None:
     """The file name without its extension: the embedder's "title: ..." prompt slot. None for the name
     a text write gets when it has none (``<document_id>.md``): an id, often a UUID, is not a title. A
@@ -2678,11 +2689,16 @@ def _title_hint(document: KnowledgeDocument) -> str | None:
     if not document.filename or document.filename == f"{document.document_id}.md":
         return None
     stem = Path(document.filename).stem
+    # A hash is judged by its whole token: the letter runs inside one ("eafa" in "0002c6eafa15...") are
+    # too short to look like hex on their own, and would pass as words. A UUID's groups are shorter than
+    # a hash, so UUIDs go first. "face0001" is all hex characters but a word and a number, so a token is
+    # a hash only where its letters and digits alternate.
+    tokens = [t for t in re.split(r"[\W_]+", _UUID.sub(" ", stem)) if not _is_hash(t)]
     words = [
         w
-        for w in re.findall(r"[^\W\d_]{3,}", stem)
-        if w.lower() not in _GENERIC_NAME_WORDS
-        and not re.fullmatch(r"[0-9a-fA-F]{8,}", w)  # a hash, not "face" or "bed"
+        for token in tokens
+        for w in re.findall(r"[^\W\d_]{3,}", token)
+        if w.lower() not in _GENERIC_NAME_WORDS and not re.fullmatch(r"[0-9a-fA-F]{8,}", w)  # "deadbeefcafe"
     ]
     if not words:
         return None

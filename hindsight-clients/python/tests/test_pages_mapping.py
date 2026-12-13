@@ -208,3 +208,37 @@ def test_old_exclude_flag_still_maps(monkeypatch):
         client.list_mental_models("bank-1", exclude_knowledge_pages=True)
 
     assert captured["kwargs"]["exclude_pages"] is True
+
+
+def test_tree_forwards_detail(monkeypatch):
+    client = Hindsight(base_url="http://example.invalid")
+    captured: dict[str, object] = {}
+    _capture(monkeypatch, client, "get_page_tree", captured)
+    client.get_page_tree("bank-1", detail="basic")
+    assert captured["kwargs"]["detail"] == "basic"
+
+    captured.clear()
+    client.get_page_tree("bank-1")
+    assert captured["kwargs"]["detail"] is None
+
+
+def test_search_mental_models_forwards_query_limit_and_tag_filter(monkeypatch):
+    client = Hindsight(base_url="http://example.invalid")
+    captured: dict[str, object] = {}
+
+    async def fake(*args, **kwargs):
+        captured["args"] = args
+        captured["kwargs"] = kwargs
+        return MagicMock()
+
+    monkeypatch.setattr(client._mental_models_api, "search_mental_models", fake)
+    groups = [{"tags": ["team"], "match": "all_strict"}]
+
+    client.search_mental_models("bank-1", "refunds", limit=5, tags=["ops"], tags_match="any_strict", tag_groups=groups)
+
+    assert captured["args"] == ("bank-1", "refunds")
+    kwargs = captured["kwargs"]
+    assert kwargs["limit"] == 5
+    assert kwargs["tags"] == ["ops"]
+    assert kwargs["tags_match"] == "any_strict"
+    assert json.loads(kwargs["tag_groups"]) == groups

@@ -2,7 +2,7 @@
 LiteLLM LLM provider for universal model support.
 
 This provider enables using 100+ LLM providers via the LiteLLM SDK, including:
-- AWS Bedrock (bedrock/anthropic.claude-3-5-sonnet-...)
+- AWS Bedrock (bedrock/us.anthropic.claude-haiku-5-5)
 - Azure OpenAI (azure/gpt-4o)
 - Together AI (together_ai/meta-llama/...)
 - Any other LiteLLM-supported provider
@@ -27,7 +27,7 @@ from hindsight_api.engine.llm_interface import (
     ProviderContentPolicyError,
 )
 from hindsight_api.engine.llm_trace import LLMResponseUsage, stash_response_usage
-from hindsight_api.engine.llm_wrapper import parse_llm_json
+from hindsight_api.engine.llm_wrapper import parse_llm_json, validate_reply
 from hindsight_api.engine.providers.llm_debug import dump_request_on_4xx
 from hindsight_api.engine.providers.openai_compatible_llm import (
     ProviderResponseError,
@@ -37,7 +37,7 @@ from hindsight_api.engine.providers.openai_compatible_llm import (
     record_retried_attempt,
     visible_token_usage,
 )
-from hindsight_api.engine.providers.tools_via_schema import native_call_reply
+from hindsight_api.engine.providers.tools_via_schema import native_call_reply, with_schema_on_turn
 from hindsight_api.engine.remote_retry import is_transient_remote_error, jittered_backoff
 from hindsight_api.engine.response_models import TokenUsage
 from hindsight_api.engine.structured_output import provider_json_schema, strict_json_schema
@@ -141,7 +141,7 @@ class LiteLLMLLM(LLMInterface):
     Azure OpenAI, Together AI, Fireworks AI, and more.
 
     Model names follow LiteLLM conventions with provider prefixes:
-    - bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0
+    - bedrock/us.anthropic.claude-haiku-5-5
     - azure/gpt-4o
     - together_ai/meta-llama/Llama-3-70b-chat-hf
     - fireworks_ai/accounts/fireworks/models/llama-v3p1-70b-instruct
@@ -363,11 +363,14 @@ class LiteLLMLLM(LLMInterface):
                 # #3300) gets the schema in the prompt; the reply is parsed below as usual.
                 schema_msg = (
                     f"\n\nYou must respond with valid JSON matching this schema:\n"
-                    f"{json.dumps(schema, indent=2, ensure_ascii=False)}"
+                    f"{json.dumps(schema, separators=(',', ':'), ensure_ascii=False)}"
                 )
                 # A copy: the list is the caller's.
                 messages_in = call_kwargs["messages"] = list(call_kwargs["messages"])
-                if (
+                on_turn = with_schema_on_turn(messages_in, schema_msg)
+                if on_turn is not None:
+                    call_kwargs["messages"] = on_turn
+                elif (
                     messages_in
                     and messages_in[0].get("role") == "system"
                     and isinstance(messages_in[0].get("content"), str)
@@ -443,7 +446,7 @@ class LiteLLMLLM(LLMInterface):
                     if skip_validation:
                         result = json_data
                     else:
-                        result = response_format.model_validate(json_data)
+                        result = validate_reply(response_format, json_data)
                 else:
                     result = content
 

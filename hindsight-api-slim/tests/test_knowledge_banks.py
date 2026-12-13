@@ -39,7 +39,10 @@ _AXES = ("red", "blue", "key", "password", "invoice", "audio", "video", "green")
 class FakeEmbedder(KnowledgeEmbedder):
     provider = "fake"
     model = "fake"
-    dimension = len(_AXES)
+    # The default knowledge embedder's size, zero-padded past the axes. The vector column is pinned once per
+    # schema and every xdist worker shares one: a smaller fake re-pinned it under a worker that still cached
+    # the old size, and that worker's next insert failed "expected 768 dimensions, not 8" (#6987).
+    dimension = 768
     modalities = frozenset({"text", "image", "audio", "video"})
 
     def __init__(self, modalities: frozenset[str] | None = None) -> None:
@@ -50,7 +53,7 @@ class FakeEmbedder(KnowledgeEmbedder):
     @staticmethod
     def _text(text: str) -> list[float]:
         words = text.lower()
-        return [float(words.count(axis)) for axis in _AXES]
+        return [float(words.count(axis)) for axis in _AXES] + [0.0] * (FakeEmbedder.dimension - len(_AXES))
 
     @staticmethod
     def _norm(v: list[float]) -> list[float]:
@@ -62,10 +65,10 @@ class FakeEmbedder(KnowledgeEmbedder):
             return self._norm(self._text(item.text or ""))
         if item.modality == "image":
             r, g, b = Image.open(io.BytesIO(item.data or b"")).convert("RGB").resize((1, 1)).getpixel((0, 0))
-            v = [0.0] * len(_AXES)
+            v = [0.0] * FakeEmbedder.dimension
             v[0], v[1], v[7] = r / 255, b / 255, g / 255
             return self._norm(v)
-        v = [0.0] * len(_AXES)
+        v = [0.0] * FakeEmbedder.dimension
         v[_AXES.index(item.modality)] = 1.0
         return v
 
@@ -757,6 +760,30 @@ async def test_rewriting_a_document_is_a_noop_when_unchanged_and_a_replace_other
     assert (await api_client.delete(f"{KB}/{kb}/documents/p")).status_code == 200
     assert (await api_client.get(f"{KB}/{kb}/documents/p")).status_code == 404
     assert await _search(api_client, kb, query="blue") == []
+
+
+async def test_a_document_id_with_slashes_is_reachable_on_every_document_route(api_client, kb):
+    # Path-like ids are natural when syncing a docs tree (#6910); the routes must take them
+    # raw or as %2F, like the memory-bank document routes (#92).
+    doc_id = "guides/setup/page"
+    r = await _upload(api_client, kb, [("page.png", _png((255, 0, 0)), "image/png")], [{"document_id": doc_id}])
+    assert r.status_code == 202, r.text
+
+    for path in (doc_id, "guides%2Fsetup%2Fpage"):
+        detail = await api_client.get(f"{KB}/{kb}/documents/{path}")
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["document_id"] == doc_id
+    detail = detail.json()
+    # The URLs the API hands out work too, and the suffixed routes are not swallowed into the id.
+    original = await api_client.get(detail["document_url"])
+    assert original.status_code == 200 and original.headers["content-type"] == "image/png"
+    media = await api_client.get(detail["passages"][0]["passage_url"])
+    assert media.status_code == 200 and media.headers["content-type"] == "image/png"
+    assert (await api_client.get(f"{KB}/{kb}/documents/{doc_id}/file")).status_code == 200
+    assert (await api_client.get(f"{KB}/{kb}/documents/{doc_id}/passages/0/media")).status_code == 200
+
+    assert (await api_client.delete(f"{KB}/{kb}/documents/{doc_id}")).status_code == 200
+    assert (await api_client.get(f"{KB}/{kb}/documents/{doc_id}")).status_code == 404
 
 
 async def test_bad_writes_are_refused_or_reported_never_silently_dropped(api_client, kb, fake_embedder):
@@ -1670,6 +1697,19 @@ def test_the_file_name_is_the_title_unless_it_was_made_up_from_the_id():
     for meaningless in ("1007129816.jpg", "IMG_4821.JPG", "video7020.mp4", "scan_003.pdf", "deadbeef01.png"):
         assert title("x", meaningless) is None, meaningless
     assert title("x", "face.png") == "face"  # a short word that happens to be hex is still a word
+    # A hex ID is a hash, even where it holds a run of letters ("eafa", "cafe") that reads like a word.
+    for hashed in (
+        "0002c6eafa154e8bb08ebafb715a8d46.jpg",
+        "9f1cafe0d2b74e31a8c5bd06e4f27a93.png",
+        "3f9a1c0b-e2d8-4f7a-a91e-5c2b7d0e6f14.png",
+        "3f9a1c0b-face-4f7a-a91e-5c2b7d0e6f14.png",  # a UUID group can read as a word
+    ):
+        assert title("x", hashed) is None, hashed
+    # Real words made of hex letters keep their titles.
+    assert title("x", "cafe_table.glb") == "cafe table"
+    assert title("x", "bed_frame_02.glb") == "bed frame 02"
+    assert title("x", "decade_facade.png") == "decade facade"
+    assert title("x", "face0001.png") == "face0001"  # a word and a frame number, not a hash
 
 
 def test_pdf_page_text_is_packed_by_whole_lines():
@@ -1973,6 +2013,22 @@ async def test_an_async_ingest_is_one_parent_split_into_children_by_size(
         assert meta["parent_operation_id"] == parent and by_id[p["operation_id"]]["status"] == "completed"
 
 
+async def test_async_ingest_parents_are_marked_as_parents(api_client, kb, fake_embedder):
+    # Regression (#6929): parents lacked is_parent, so exclude_parents still listed them and get showed no children.
+    parents = []
+    for n in range(3):
+        r = await api_client.post(
+            f"{KB}/{kb}/ingest", json={"items": [{"document_id": f"p{n}", "text": f"note {n}"}], "async": True}
+        )
+        assert r.status_code == 202, r.text
+        parents.append(r.json()["operation_ids"][0])
+    assert (await api_client.get(f"{KB}/{kb}/operations")).json()["total"] == 6  # a parent and a child each
+    listed = (await api_client.get(f"{KB}/{kb}/operations", params={"exclude_parents": "true"})).json()
+    assert listed["total"] == 3 and not {o["id"] for o in listed["operations"]} & set(parents), listed
+    parent = (await api_client.get(f"{KB}/{kb}/operations/{parents[0]}")).json()
+    assert [c["sub_batch_index"] for c in parent["child_operations"]] == [1], parent
+
+
 async def test_a_sync_ingest_is_still_processed_in_one_batch(api_client, kb, fake_embedder, counted, child_bytes):
     counts, payloads = counted
     child_bytes(10)
@@ -2172,7 +2228,9 @@ async def test_writes_for_a_replaced_version_leave_the_newer_one_alone(api_clien
     newer = (await store.get_documents(kb, ["d"]))["d"]
     # A batch still working on the first version fails it, or commits its passages, too late.
     await store.set_statuses(kb, [StatusUpdate("d", "failed", "old version broke", storage_key="gone")])
-    stale = KnowledgePassage(index=0, modality="text", text="first red", embedding=[1.0] + [0.0] * (len(_AXES) - 1))
+    stale = KnowledgePassage(
+        index=0, modality="text", text="first red", embedding=[1.0] + [0.0] * (FakeEmbedder.dimension - 1)
+    )
     replaced = await store.replace_passages(kb, [PassageReplacement("d", [stale], storage_key="gone")])
     assert (replaced.stale_media_keys, replaced.skipped_document_ids) == ([], ["d"])
     after = (await store.get_documents(kb, ["d"]))["d"]
@@ -2434,9 +2492,13 @@ async def _run_as_worker(memory, poller, child: dict, retry_count: int) -> dict:
 
 
 @pytest.mark.xdist_group("worker_tests")
-async def test_a_rate_limited_embedder_defers_the_batch_instead_of_failing_it(
+async def test_a_rate_limited_embedder_spends_retries_then_fails_the_batch(
     api_client, memory, kb, fake_embedder, counted, monkeypatch
 ):
+    """A 429 the embedder's own retries did not clear is retried like a retain's, within
+    HINDSIGHT_API_WORKER_MAX_RETRIES, then fails. It used to be deferred with no cap, so a quota that
+    never clears (a monthly spend cap) re-embedded the batch every few minutes forever (#7043)."""
+    from hindsight_api.config import get_config
     from hindsight_api.engine.aiohttp_session import UpstreamHTTPError
     from hindsight_api.worker import WorkerPoller
 
@@ -2446,9 +2508,10 @@ async def test_a_rate_limited_embedder_defers_the_batch_instead_of_failing_it(
     assert r.status_code == 202, r.text
     child = payloads[0]
     service = get_knowledge_service(memory)
+    ids = [i["document_id"] for i in items]
     # Run the child again as the worker would, its documents back to pending, against an embedder that
     # keeps answering 429 after its own retries.
-    await service.store.set_statuses(kb, [StatusUpdate(i["document_id"], "pending") for i in items])
+    await service.store.set_statuses(kb, [StatusUpdate(i, "pending") for i in ids])
 
     async def busy(_items):
         raise UpstreamHTTPError(429, "Too Many Requests", {}, "http://gateway/v1/embeddings")
@@ -2459,22 +2522,15 @@ async def test_a_rate_limited_embedder_defers_the_batch_instead_of_failing_it(
     async def attempt(retry_count: int) -> dict:
         return await _run_as_worker(memory, poller, child, retry_count)
 
-    # On its last retry, too: a rate limit is "not now", not a failure, so nothing is used up or lost.
-    row = await attempt(retry_count=3)
-    assert row["status"] == "pending" and (row["retry_count"] or 0) == 0, row
-    assert row["result_metadata"]["rate_limit_defers"] == 1
-    assert {d.status for d in (await service.store.get_documents(kb, [i["document_id"] for i in items])).values()} == {
-        "pending"
-    }
-    assert (await attempt(retry_count=0))["result_metadata"]["rate_limit_defers"] == 2  # counted, and backing off
-
-    # Anything else still uses up a retry, as before.
-    async def broken(_items):
-        raise UpstreamHTTPError(500, "Internal Server Error", {}, "http://gateway/v1/embeddings")
-
-    monkeypatch.setattr(fake_embedder, "embed_documents", broken)
+    # With retries left it is retried, and its documents stay on their way.
     row = await attempt(retry_count=0)
     assert row["status"] == "pending" and row["retry_count"] == 1, row
+    assert {d.status for d in (await service.store.get_documents(kb, ids)).values()} == {"pending"}
+
+    # On its last retry it fails, and so do its documents: nothing is left pending for good.
+    row = await attempt(retry_count=get_config().worker_max_retries)
+    assert row["status"] == "failed", row
+    assert {d.status for d in (await service.store.get_documents(kb, ids)).values()} == {"failed"}
 
 
 async def test_a_store_shedding_an_upload_answers_503_with_retry_after(api_client, memory, kb, monkeypatch):
@@ -2587,7 +2643,7 @@ async def test_a_small_bank_finds_its_passages_next_to_a_big_one(api_client, mem
                 "INSERT INTO kb_passages (bank_id, document_id, idx, modality, embedding) "
                 "SELECT $1, 'd', i, 'text', $2::vector FROM generate_series(1, 3000) i",
                 big,
-                str(FakeEmbedder._norm([1.0] * len(_AXES))),
+                str(FakeEmbedder._norm(FakeEmbedder._text(" ".join(_AXES)))),  # one of each axis
             )
             await conn.execute("ANALYZE kb_passages")
         for n, color in enumerate(((255, 0, 0), (0, 0, 255), (0, 255, 0))):
@@ -3008,6 +3064,8 @@ def test_a_pdf_that_renders_forever_fails_in_time_and_the_next_renders(monkeypat
     with pytest.raises(media.MediaError, match="took over 1s"):
         media._in_pdf_worker(time.sleep, 30)
     assert time.monotonic() - started < 20
+    # The next file gets a fresh worker, whose start-up alone can pass 1s on a busy runner (#7298).
+    monkeypatch.undo()
     assert [d.page for d in media.split_pdf(_pdf((255, 0, 0)), page_pixels=128, max_pages=10)] == [1]
 
 
@@ -3251,3 +3309,39 @@ def test_every_memory_bank_route_carries_the_knowledge_bank_guard(memory):
     bank_routes = [r for r in routes if r.path_format.startswith(MEMORY_BANK_PATH)]
     assert len(bank_routes) > 100
     assert [r.path_format for r in bank_routes if not isinstance(r, UnknownParamsRoute)] == []
+
+
+def test_audio_whose_tag_is_not_utf8_is_probed_and_split():
+    # Issue #6921: PyAV 18 raised UnicodeDecodeError on a tag that is not UTF-8 unless told to replace its bytes;
+    # PyAV 19 (what pip installs on Python 3.12+) dropped that argument, so every audio/video ingest died with a
+    # TypeError. A one-second WAV whose title is latin-1 ("café") opens on both.
+    import struct
+
+    pcm = b"\x00\x00" * 8000
+    title = b"caf\xe9\x00\x00"  # even length: a RIFF chunk is padded to two bytes
+    tag = b"LIST" + struct.pack("<I", 12 + len(title)) + b"INFO" + b"INAM" + struct.pack("<I", len(title)) + title
+    fmt = b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, 8000, 16000, 2, 16)
+    body = b"WAVE" + fmt + tag + b"data" + struct.pack("<I", len(pcm)) + pcm
+    wav = b"RIFF" + struct.pack("<I", len(body)) + body
+
+    assert media.probe(wav).duration == pytest.approx(1.0)
+    assert len(list(media.split_media(wav, "audio", window_seconds=30, overlap_seconds=5, max_seconds=60))) == 1
+
+
+async def test_a_bank_missing_its_vector_index_gets_it_back_on_first_use(api_client, kb, memory):
+    """`hindsight-admin repair-knowledge-bank` drops vector indexes of another backend over stored passages
+    (#7264); the next process to use knowledge banks builds the bank's index back."""
+    from hindsight_api.engine.db_utils import acquire_with_retry
+    from hindsight_api.knowledge.store import _bank_index
+
+    await api_client.post(f"{KB}/{kb}/ingest", json={"items": [{"document_id": "m", "text": _LONG_TEXT}]})
+    store = get_knowledge_service(memory).store
+    name = _bank_index("kb_passages", kb)
+    async with acquire_with_retry(await store._pool()) as conn:
+        await conn.execute(f'DROP INDEX "{name}"')
+    dimension = store._ready.pop("public")  # what a new process starts from
+
+    await store.ensure_ready(dimension)
+
+    async with acquire_with_retry(await store._pool()) as conn:
+        assert await conn.fetchval("SELECT 1 FROM pg_indexes WHERE indexname = $1", name) == 1

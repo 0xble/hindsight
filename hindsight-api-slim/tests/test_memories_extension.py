@@ -32,12 +32,12 @@ import pytest
 
 from hindsight_api.engine.chunk_ids import build_chunk_id
 from hindsight_api.engine.db import DatabaseBackend
-from hindsight_api.extensions import OperationValidationError
 from hindsight_api.engine.memories import create_memories, get_memories, set_memories
 from hindsight_api.engine.memories.base import (
     DOC_META_FILE_STORAGE_KEY,
     DOC_META_RETAIN_PARAMS,
     META_OBSERVATION_SCOPES,
+    DocumentCursor,
     EntityPrunePassResult,
     MemoriesExtension,
     RecallArms,
@@ -46,11 +46,14 @@ from hindsight_api.engine.memories.base import (
     RetainResult,
     RetainSession,
     ScanPage,
+    StatsSummaryAggregates,
     StoredMemory,
     StoreWriteConflict,
+    SummaryMemory,
 )
 from hindsight_api.engine.memories.postgres import PostgresMemories
 from hindsight_api.engine.schema import fq_store_table
+from hindsight_api.extensions import OperationValidationError
 
 
 class InMemoryMemories(MemoriesExtension):
@@ -774,6 +777,22 @@ class InMemoryMemories(MemoriesExtension):
         self.calls.append("memories_timeseries")
         return []
 
+    async def stats_summary(self, *, conn, fq_table, bank_id, start, end, entity_limit, tag_groups=None):
+        self.calls.append("stats_summary")
+
+        # A store that answers only what is cheap for it: the earliest memory. The rest stays
+        # None, which the endpoint passes on as "can't say".
+        def when(row: StoredMemory) -> datetime | None:
+            return row.mentioned_at or row.created_at
+
+        rows = sorted(
+            (r for r in self.rows.values() if (t := when(r)) is not None and start <= t < end),
+            key=lambda r: when(r),
+        )
+        return StatsSummaryAggregates(
+            first_memory=SummaryMemory(text=rows[0].text, time=when(rows[0])) if rows else None
+        )
+
     async def observation_scope_counts(self, *, conn, fq_table, bank_id, limit=100, offset=0, tag_groups=None):
         self.calls.append("observation_scope_counts")
         # Same paged shape as list_tags above: the histogram is the store's to group,
@@ -1251,7 +1270,6 @@ async def test_retain_refuses_a_bank_the_store_has_closed_to_writes(restore_defa
 # ---------------------------------------------------------------------------
 
 import inspect  # noqa: E402
-
 
 # Old page-hook names, kept only so a store written before the rename is still called; the
 # new hooks forward to them. A complete store implements the new names. Remove in 2.x.
@@ -3056,3 +3074,39 @@ async def test_engine_scope_patch_is_refused_by_a_store_without_support(memory, 
         await memory.update_document("d", "seam-bank", observation_scopes="shared", request_context=request_context)
     assert e.value.status_code == 400
     assert [(m.metadata or {}).get(META_OBSERVATION_SCOPES) for m in store.rows.values()] == [None]
+
+
+async def test_a_store_that_pages_by_position_walks_with_a_cursor_and_keeps_the_first_total():
+    """The document cursor is one token for every store (#7184). A store that only pages by
+    position resumes at the rows already served, and later pages keep the first page's total
+    even when the store's own count moves mid-walk."""
+    store = InMemoryMemories({})
+    store.documents = {f"doc-{i}": {"metadata": {}} for i in range(5)}
+    page_args = dict(
+        backend=None,
+        fq_table=None,
+        bank_id="b",
+        search_query=None,
+        tags=None,
+        tags_match="any_strict",
+        tag_groups=None,
+        time_field=None,
+        start_date=None,
+        end_date=None,
+        limit=2,
+        offset=0,
+    )
+    seen: list[str] = []
+    totals: list[int] = []
+    cursor = None
+    while True:
+        page = await store.list_documents_page(**page_args, cursor=DocumentCursor.decode(cursor) if cursor else None)
+        seen += [item["id"] for item in page["items"]]
+        totals.append(page["total"])
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+        store.documents[f"late-{len(seen)}"] = {"metadata": {}}  # the store's count moves mid-walk
+
+    assert seen[:5] == [f"doc-{i}" for i in range(5)]
+    assert totals == [5] * len(totals)

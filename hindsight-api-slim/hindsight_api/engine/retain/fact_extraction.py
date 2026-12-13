@@ -49,6 +49,7 @@ from ..remote_retry import status_code_of
 from ..response_models import BATCH_TERMINAL_FAILURE_STATUSES, BatchRequest, BatchResult, LLMCallResult, TokenUsage
 from ..stored_dates import bank_timezone, is_placeholder_date
 from ..structured_output import provider_json_schema, strict_json_schema
+from ..token_encoding import count_tokens, truncate_to_tokens
 from . import attachment_content
 
 if TYPE_CHECKING:
@@ -842,14 +843,14 @@ def iter_chunks(
     if isinstance(parsed, dict):
         # A single JSON object — e.g. one JSONL line handed back to the extractor
         # after the producer already pre-chunked it. It is one structured unit:
-        # keep it whole up to the structured limit, else split it as text within
-        # the chunk budget. Without this, a lone object (one line, so _chunk_jsonl
-        # declines) would fall through to plain-text splitting and re-split a chunk
+        # keep it whole up to the structured limit, else split it into objects
+        # that keep its other fields, within the chunk budget. Without this, a
+        # lone object (one line, so _chunk_jsonl declines) would fall through to plain-text splitting and re-split a chunk
         # the producer deliberately kept whole — breaking idempotency (issue #2301).
         if len(text) <= structured_limit:
             yield text
         else:
-            yield from _iter_recursive_splits(text, max_chars, _RECURSIVE_TEXT_SEPARATORS)
+            yield from _iter_oversized_object(text, max_chars)
         return
 
     # Try to parse as JSONL (newline-delimited JSON objects, e.g. session logs)
@@ -907,6 +908,125 @@ def chunk_text(
     )
 
 
+# How much of each piece of a split entry may be the repeated envelope (the fields kept
+# on every piece). An earlier attempt (#4488) copied the envelope into every piece with no
+# bound; it was rejected because the envelope could take half of each chunk and double the
+# chunks sent to extraction. Above this share the entry is split as plain text instead.
+_MAX_ENVELOPE_SHARE = 0.25
+
+# Where a long string may be cut, most- to least-preferred. A cut only counts if it keeps
+# at least half the piece; otherwise the string is cut at the size limit.
+_STRING_CUT_SEPARATORS = ("\n\n", "\n", ". ", "! ", "? ", "; ", ", ", " ")
+
+
+def _dumps(value: object) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _split_string(text: str, budget: int) -> list[str] | None:
+    """Cut ``text`` into pieces whose JSON form (quotes and escapes included) fits ``budget``.
+
+    Lossless: the pieces join back to ``text``. ``None`` when not even one character fits.
+    """
+    pieces: list[str] = []
+    while text:
+        # Longest prefix that fits. The serialized length grows by at least one with every
+        # character, so the prefix is never longer than the budget.
+        low, high = 0, min(len(text), budget)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if len(_dumps(text[:mid])) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        if low == 0:
+            return None
+        if low < len(text):
+            for separator in _STRING_CUT_SEPARATORS:
+                at = text.rfind(separator, 0, low)
+                if at >= 0 and at + len(separator) > low // 2:
+                    low = at + len(separator)
+                    break
+        pieces.append(text[:low])
+        text = text[low:]
+    return pieces
+
+
+def _split_json_value(value: object, budget: int, floor: float) -> list | None:
+    """Split a JSON value into pieces of the same shape, each serializing within ``budget``.
+
+    A dict keeps all its fields on every piece and splits only its largest one. A list is
+    cut between items, packing whole items together; an item too big alone is split on its
+    own and keeps its own fields. A string is cut as text. ``None`` when the value cannot
+    be split within budget, or when what is repeated on every piece would leave less than
+    ``floor`` characters for the content itself.
+    """
+    if len(_dumps(value)) <= budget:
+        return [value]
+    if budget < floor:
+        return None
+    if isinstance(value, str):
+        return _split_string(value, budget)
+    if isinstance(value, list):
+        pieces: list[list] = []
+        group: list = []
+        group_size = 2  # "[]"
+        for item in value:
+            item_size = len(_dumps(item))
+            added = item_size + (2 if group else 0)  # ", " between items
+            if group and group_size + added > budget:
+                pieces.append(group)
+                group, group_size = [], 2
+                added = item_size
+            if group_size + added <= budget:
+                group.append(item)
+                group_size += added
+                continue
+            # Too big even alone: split it, each part in a list of its own.
+            parts = _split_json_value(item, budget - 2, floor)
+            if parts is None:
+                return None
+            pieces.extend([part] for part in parts)
+        if group:
+            pieces.append(group)
+        return pieces
+    if isinstance(value, dict) and value:
+        key = max(value, key=lambda k: len(_dumps(value[k])))
+        inner = value[key]
+        if not isinstance(inner, str | list | dict):
+            return None  # a huge number or bool cannot be split
+        empty: object = "" if isinstance(inner, str) else [] if isinstance(inner, list) else {}
+        envelope = len(_dumps({**value, key: empty})) - len(_dumps(empty))
+        parts = _split_json_value(inner, budget - envelope, floor)
+        if parts is None:
+            return None
+        return [{**value, key: part} for part in parts]
+    return None
+
+
+def _split_structured_entry(entry: object, limit: int) -> list | None:
+    """Split one oversized JSON entry (a conversation turn, a JSONL line) into valid pieces.
+
+    Every piece keeps the entry's other fields (role, timestamp, ids, a tool call's path),
+    so extraction knows who is speaking and when in every piece, not only the first one
+    (issues #6963, #2548). Each piece serializes within ``limit``. ``None`` when the entry
+    cannot be split that way; the caller then splits it as plain text, as before.
+    """
+    return _split_json_value(entry, limit, floor=limit * (1 - _MAX_ENVELOPE_SHARE))
+
+
+def _iter_oversized_object(text: str, limit: int) -> Iterator[str]:
+    """Split one oversized JSON object (a JSONL line) into objects that keep its other fields.
+
+    Falls back to the plain-text split when it cannot be split that way.
+    """
+    pieces = _split_structured_entry(sanitize_value(json.loads(text)), limit)
+    if pieces is None:
+        yield from _iter_recursive_splits(text, limit, _RECURSIVE_TEXT_SEPARATORS)
+    else:
+        yield from (_dumps(piece) for piece in pieces)
+
+
 def _iter_conversation_chunks(turns: list[dict], max_chars: int, structured_limit: int) -> Iterator[str]:
     """
     Chunk a conversation array at turn boundaries, preserving complete turns.
@@ -937,15 +1057,21 @@ def _iter_conversation_chunks(turns: list[dict], max_chars: int, structured_limi
         turn_unit_size = len(turn_json)
         turn_size = turn_unit_size + 1  # +1 for comma
 
-        # A turn too large to keep whole even alone: flush, then split it as
-        # text. Fragment within min(structured_limit, max_chars) so no fragment
-        # exceeds the chunk budget — otherwise a downstream re-chunk would split
-        # it again and collide on chunk_id (issue #2301).
+        # A turn too large to keep whole even alone: flush, then split it into
+        # one-turn arrays that each keep the turn's role and other fields, or as
+        # plain text when it cannot be split that way. Fragment within
+        # min(structured_limit, max_chars) so no fragment exceeds the chunk budget
+        # — otherwise a downstream re-chunk would split it again and collide on
+        # chunk_id (issue #2301).
         if turn_unit_size > structured_limit:
             yield from _flush()
-            for fragment in _iter_recursive_splits(
-                turn_json, min(structured_limit, max_chars), _RECURSIVE_TEXT_SEPARATORS
-            ):
+            fragment_limit = min(structured_limit, max_chars)
+            pieces = _split_structured_entry(turn, fragment_limit - 2)  # 2 for "[]"
+            if pieces is None:
+                fragments = _iter_recursive_splits(turn_json, fragment_limit, _RECURSIVE_TEXT_SEPARATORS)
+            else:
+                fragments = (_dumps([piece]) for piece in pieces)
+            for fragment in fragments:
                 emitted = True
                 yield fragment
             continue
@@ -1041,13 +1167,13 @@ def _iter_jsonl_chunks(text: str, max_chars: int, structured_limit: int) -> Iter
         line_unit_size = len(line)
         line_size = len(line) + 1  # +1 for the joining newline
 
-        # A line too large to keep whole even alone: flush, then split it as
-        # text. Fragment within min(structured_limit, max_chars) so no fragment
+        # A line too large to keep whole even alone: flush, then split it into
+        # objects that keep its other fields (or as text). Fragment within min(structured_limit, max_chars) so no fragment
         # exceeds the chunk budget — otherwise a downstream re-chunk would split
         # it again and collide on chunk_id (issue #2301).
         if line_unit_size > structured_limit:
             yield from _flush()
-            yield from _iter_recursive_splits(line, min(structured_limit, max_chars), _RECURSIVE_TEXT_SEPARATORS)
+            yield from _iter_oversized_object(line, min(structured_limit, max_chars))
             continue
 
         # If adding this line would exceed the limit and we have lines, flush.
@@ -1098,9 +1224,57 @@ _CUSTOM_INSTRUCTIONS_REMINDER = (
 )
 
 
-# Base prompt template (shared by concise and custom modes)
+# The free-form entity rules. A labels-only bank (entity labels configured,
+# entities_allow_free_form off) keeps only label values, so _build_extraction_prompt_and_schema
+# drops these blocks there instead of asking for entities it would discard (#7306).
+_ENTITIES_SECTION = """
+
+══════════════════════════════════════════════════════════════════════════
+ENTITIES
+══════════════════════════════════════════════════════════════════════════
+
+ALWAYS return "entities" as an array of plain strings — never objects, never null.
+Correct: entities=["Alice", "Kubernetes", "CKA"]
+Wrong:   entities as an array of objects with a "text" key ← never use this form
+Use an empty array [] only when the fact truly names nothing.
+
+Include: people names, organizations, places, key objects, abstract concepts (career, friendship, etc.)
+Always include "user" when fact is about the user."""
+
+_VERBATIM_ENTITIES_RULE = "\n- Extract all entities (people, places, organizations, objects, concepts)."
+
+# Who said it stays in the fact text (#7263). fact_type only says what kind of fact it is;
+# without this rule a claim the assistant made ("your server runs Ubuntu") was stored as a
+# bare "world" fact and recalled later as if the user had confirmed it.
+# Names come only from the Context: the Context rides on every retain, while a name said once
+# in a chat ("I'm Marta") would make that session's facts say "Marta" and the next one's "User",
+# splitting one person into two entities.
+_SOURCE_SECTION = """══════════════════════════════════════════════════════════════════════════
+SOURCE — WHO SAID IT
+══════════════════════════════════════════════════════════════════════════
+
+When the input has speakers (a conversation, a transcript, quoted messages), every fact's
+text names who said it. Never write one speaker's statement as a bare fact:
+- "User says the staging server runs Ubuntu 22.04" / "User asked to skip the linter for this commit"
+- "Assistant said the staging server runs Ubuntu 22.04" / "Assistant proposed a Redis cache"
+A speaker who credits something to someone else is still the one saying it: the Assistant
+writing "as you proposed, X" gives "Assistant said the user proposed X", not "User proposed X".
+When the input itself shows that credit is wrong (the Assistant made the proposal earlier), record
+who really said it and do not repeat the wrong credit.
+What the Assistant says about the user's own systems, plans or past is the Assistant's statement,
+not the user's, until the User confirms it: "Assistant said the user's billing system is Stripe".
+When the Context names the speakers, use those names instead of "User"/"Assistant": a Context
+"conversation between Paul (the user) and Claude Code" gives "Paul says…" and "Claude Code said…".
+Take names only from the Context, so the same person is named the same way in every conversation.
+This does not change fact_type: a claim is "world" or "assistant" as below; the source goes in the text.
+
+"""
+
+
+# Base prompt template (shared by concise, custom and verbatim modes)
 # Uses {extraction_guidelines} placeholder for mode-specific instructions
-_BASE_FACT_EXTRACTION_PROMPT = """Extract SIGNIFICANT facts from text. Be SELECTIVE - only extract facts worth remembering long-term.
+_BASE_FACT_EXTRACTION_PROMPT = (
+    """Extract SIGNIFICANT facts from text. Be SELECTIVE - only extract facts worth remembering long-term.
 
 {language_section}{retain_mission_section}{extraction_guidelines}
 
@@ -1116,7 +1290,9 @@ FACT FORMAT - BE CONCISE
 
 CONCISENESS: Capture the essence, not every word. One good sentence beats three mediocre ones.
 
-══════════════════════════════════════════════════════════════════════════
+"""
+    + _SOURCE_SECTION
+    + """══════════════════════════════════════════════════════════════════════════
 COREFERENCE RESOLUTION
 ══════════════════════════════════════════════════════════════════════════
 
@@ -1148,19 +1324,14 @@ Use "Event Date" from input as reference for relative dates.
 - Coarse dates (only a year, or only a month, is stated): span the WHOLE period —
   "in 2015" → 2015-01-01 to 2015-12-31, "in March 2026" → 2026-03-01 to 2026-03-31.
   Never collapse to the period's first day or to the Event Date, current year included.
-- For conversation facts: NO occurred dates
-
-══════════════════════════════════════════════════════════════════════════
-ENTITIES
-══════════════════════════════════════════════════════════════════════════
-
-ALWAYS return "entities" as an array of plain strings — never objects, never null.
-Correct: entities=["Alice", "Kubernetes", "CKA"]
-Wrong:   entities as an array of objects with a "text" key ← never use this form
-Use an empty array [] only when the fact truly names nothing.
-
-Include: people names, organizations, places, key objects, abstract concepts (career, friendship, etc.)
-Always include "user" when fact is about the user.{examples}"""
+- One date per fact: occurred_start/end belong to the one event the fact describes. Two events
+  with different dates — or one dated and one not — are SEPARATE facts, never one.
+- Order is not a date: an event the text places only before/after another one ("then",
+  "later", "sometime after", "eventually") has NO date of its own, so occurred_start/end
+  stay null. Never borrow the other event's date or invent a day right after it. If "when"
+  reads "after X, exact date unknown", occurred_start/end must be null.
+- For conversation facts: NO occurred dates{entities_section}{examples}"""
+)
 
 # Concise mode guidelines
 _CONCISE_GUIDELINES = """══════════════════════════════════════════════════════════════════════════
@@ -1170,6 +1341,7 @@ SELECTIVITY - CRITICAL (Reduces 90% of unnecessary output)
 ONLY extract facts that are:
 ✅ Personal info: names, relationships, roles, background
 ✅ Preferences: likes, dislikes, habits, interests (e.g., "Alice likes coffee")
+   An instruction for the task at hand is a decision, not a preference: keep what it was for (e.g., "For the billing service, user chose Postgres", not "User prefers Postgres")
 ✅ Significant events: milestones, decisions, achievements, changes
 ✅ Plans/goals: future intentions, deadlines, commitments
 ✅ Expertise: skills, knowledge, certifications, experience
@@ -1210,6 +1382,13 @@ Output: ONLY 2 facts (skip coffee preference - too trivial):
 1. what="Alice has 5 years Kubernetes experience, CKA certified", who="Alice", entities=["Alice", "Kubernetes", "CKA"]
 2. what="Alice leads infrastructure team since March", who="Alice", entities=["Alice", "infrastructure"]
 
+Example 3 - Conversation, every fact names who said it:
+Input: [{{"role": "user", "content": "User: Invoices go out on the 1st, always."}}, {{"role": "assistant", "content": "Assistant: Got it. Your billing system is Stripe, so I'll schedule them there."}}]
+
+Output: 2 facts:
+1. what="User's rule: invoices always go out on the 1st", fact_type="world", who="user", entities=["user", "invoices"]
+2. what="Assistant said the user's billing system is Stripe", fact_type="world", who="assistant", entities=["Stripe"]
+
 ══════════════════════════════════════════════════════════════════════════
 QUALITY OVER QUANTITY
 ══════════════════════════════════════════════════════════════════════════
@@ -1226,6 +1405,7 @@ CONCISE_FACT_EXTRACTION_PROMPT = _BASE_FACT_EXTRACTION_PROMPT.format(
     language_section="{language_section}",
     retain_mission_section="{retain_mission_section}",
     extraction_guidelines=_CONCISE_GUIDELINES,
+    entities_section=_ENTITIES_SECTION,
     examples=_CONCISE_EXAMPLES,
 )
 
@@ -1234,6 +1414,7 @@ CUSTOM_FACT_EXTRACTION_PROMPT = _BASE_FACT_EXTRACTION_PROMPT.format(
     language_section="{language_section}",
     retain_mission_section="{retain_mission_section}",
     extraction_guidelines="{custom_instructions}",
+    entities_section=_ENTITIES_SECTION,
     examples="",  # No examples for custom mode
 )
 
@@ -1246,8 +1427,7 @@ The original text will be stored as-is in code. Your ONLY job is to extract meta
 
 RULES:
 - Produce EXACTLY ONE entry per input chunk.
-- DO NOT include a "what" field — it is not part of the output schema.
-- Extract all entities (people, places, organizations, objects, concepts).
+- DO NOT include a "what" field — it is not part of the output schema.{verbatim_entities_rule}
 - Extract temporal information (occurred_start, occurred_end, fact_kind, when).
 - Extract location (where) and people (who).
 - fact_type: use "world" for user preferences, rules, corrections, constraints, traits, and other objective facts, even when stated during an assistant interaction. Use "assistant" only for actions or experiences the assistant/agent actually performed."""
@@ -1255,13 +1435,32 @@ RULES:
 VERBATIM_FACT_EXTRACTION_PROMPT = _BASE_FACT_EXTRACTION_PROMPT.format(
     language_section="{language_section}",
     retain_mission_section="{retain_mission_section}",
-    extraction_guidelines=_VERBATIM_GUIDELINES,
+    extraction_guidelines=_VERBATIM_GUIDELINES.format(verbatim_entities_rule=_VERBATIM_ENTITIES_RULE),
+    entities_section=_ENTITIES_SECTION,
     examples="",
 )
 
 
+_VERBOSE_ENTITIES_SECTION = """
+
+══════════════════════════════════════════════════════════════════════════
+ENTITIES - EXTRACT EVERYTHING
+══════════════════════════════════════════════════════════════════════════
+
+Extract ALL of the following from the fact:
+- People names (Emily, Alice, Dr. Smith)
+- Organizations (Google, MIT, local coffee shop)
+- Places (San Francisco, Brooklyn, Paris)
+- Significant objects mentioned (coffee maker, new car, wedding dress)
+- Abstract concepts/themes (friendship, career growth, loss, celebration)
+
+ALWAYS include "user" when fact is about the user.
+Extract anything that could help link related facts together."""
+
+
 # Verbose extraction prompt - detailed, comprehensive facts (legacy mode)
-VERBOSE_FACT_EXTRACTION_PROMPT = """Extract facts from text into structured format with FIVE required dimensions - BE EXTREMELY DETAILED.
+VERBOSE_FACT_EXTRACTION_PROMPT = (
+    """Extract facts from text into structured format with FIVE required dimensions - BE EXTREMELY DETAILED.
 
 {language_section}{retain_mission_section}══════════════════════════════════════════════════════════════════════════
 FACT FORMAT - ALL FIVE DIMENSIONS REQUIRED - MAXIMUM VERBOSITY
@@ -1270,19 +1469,21 @@ FACT FORMAT - ALL FIVE DIMENSIONS REQUIRED - MAXIMUM VERBOSITY
 For EACH fact, CAPTURE ALL DETAILS - NEVER SUMMARIZE OR OMIT:
 
 1. **what**: WHAT happened - COMPLETE description with ALL specifics (objects, actions, quantities, details)
-2. **when**: WHEN it happened - ALWAYS include temporal info with DAY OF WEEK (e.g., "Monday, June 10, 2024")
-   - Always include the day name: Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday
-   - Format: "day_name, month day, year" (e.g., "Saturday, June 9, 2024")
+2. **when**: WHEN it happened - ALL temporal info the text gives
+   - For a known day, include the day name: "day_name, month day, year" (e.g., "Saturday, June 9, 2024")
+   - Give a coarser date only as precisely as the text states it (e.g., "June 2024", "2015")
 3. **where**: WHERE it happened or is about - SPECIFIC locations, places, areas, regions (if applicable)
 4. **who**: WHO is involved - ALL people/entities with FULL relationships and background
 5. **why**: WHY it matters - ALL emotions, preferences, motivations, significance, nuance
    - For assistant facts: MUST include what the user asked/requested that triggered this!
 
-Plus: fact_type, fact_kind, entities, occurred_start/end (for structured dates), where (structured location)
+Plus: fact_type, fact_kind, entities, occurred_start/end (for structured dates)
 
 VERBOSITY REQUIREMENT: Include EVERY detail mentioned. More detail is ALWAYS better than less.
 
-══════════════════════════════════════════════════════════════════════════
+"""
+    + _SOURCE_SECTION
+    + """══════════════════════════════════════════════════════════════════════════
 COREFERENCE RESOLUTION (CRITICAL)
 ══════════════════════════════════════════════════════════════════════════
 
@@ -1290,18 +1491,17 @@ When text uses BOTH a generic relation AND a name for the same person → LINK T
 
 Example input: "I went to my college roommate's wedding last June. Emily finally married Sarah after 5 years together."
 
-CORRECT output:
-- what: "Emily got married to Sarah at a rooftop garden ceremony"
-- when: "Saturday, June 8, 2024, after dating for 5 years"
-- where: "downtown San Francisco, at a rooftop garden venue"
-- who: "Emily (user's college roommate), Sarah (Emily's partner of 5 years)"
-- why: "User found it romantic and beautiful, dreams of similar outdoor ceremony"
-- where (structured): "San Francisco"
+CORRECT output (with Event Date "Monday, March 10, 2025"):
+- what: "Emily, the user's college roommate, married Sarah after 5 years together; the user attended the wedding"
+- when: "June 2024 (\"last June\" relative to the Event Date)"
+- where: "N/A" (the text names no place)
+- who: "Emily (user's college roommate), Sarah (Emily's partner of 5 years), user (wedding guest)"
+- why: "Emily and Sarah's wedding after a 5-year relationship; the user went to it"
 
 WRONG output:
 - what: "User's roommate got married" ← LOSES THE NAME!
 - who: "the roommate" ← WRONG - use the actual name!
-- where: (missing) ← WRONG - include the location!
+- where: "a rooftop garden in San Francisco" ← WRONG - the text never says where! Never invent details.
 
 ══════════════════════════════════════════════════════════════════════════
 FACT_KIND CLASSIFICATION (CRITICAL FOR TEMPORAL HANDLING)
@@ -1333,12 +1533,14 @@ TEMPORAL HANDLING (CRITICAL - USE EVENT DATE AS REFERENCE)
 ⚠️ IMPORTANT: Use the "Event Date" provided in the input as your reference point!
 All relative dates ("yesterday", "last week", "recently") must be resolved relative to the Event Date, NOT today's date.
 
-For EVENTS (fact_kind="event") - MUST SET BOTH occurred_start AND occurred_end:
+For EVENTS (fact_kind="event") - set BOTH occurred_start AND occurred_end whenever the text or
+the Event Date gives the date. An event the text gives no date for ("I went to a pottery
+workshop") is still an event: leave occurred_start/end null rather than guess one:
 - Convert relative dates → absolute using Event Date as reference
 - If Event Date is "Saturday, March 15, 2020", then "yesterday" = Friday, March 14, 2020
 - Dates mentioned in text (e.g., "in March 2020") should use THAT year, not current year
 - CRITICAL: If the content mentions an absolute date (e.g., "March 15, 2024", "2024-03-15"), you MUST extract it and set occurred_start in ISO format
-- Always include the day name (Monday, Tuesday, etc.) in the 'when' field
+- Include the day name (Monday, Tuesday, etc.) in the 'when' field whenever the day is known
 - Set occurred_start AND occurred_end to WHEN IT HAPPENED (not when mentioned)
 - For single-day/point events: set occurred_end = occurred_start (same timestamp)
 - COARSE DATES (the text states only a year, or only a month): set occurred_start and
@@ -1349,6 +1551,12 @@ For EVENTS (fact_kind="event") - MUST SET BOTH occurred_start AND occurred_end:
   Do NOT collapse a coarse date to the first day of the period, and do NOT resolve it to the
   Event Date — even when the period is the current year. A year-only date is not a precise
   date; recording it as one makes the memory claim a day it never stated.
+- ONE DATE PER FACT: occurred_start/end belong to the one event the fact describes. Two
+  events with different dates — or one dated and one not — are SEPARATE facts, never one.
+- ORDER IS NOT A DATE: an event the text places only before/after another one ("then",
+  "later", "sometime after", "eventually") has NO date of its own, so occurred_start/end
+  stay null. Never borrow the other event's date or invent a day right after it. If "when"
+  reads "after X, exact date unknown", occurred_start/end must be null.
 - OPEN-ENDED events (still ongoing, "since forever", no stated end): set only the bound the
   text gives. NEVER write a placeholder year such as 0001 or 9999 for an unknown bound.
 
@@ -1363,21 +1571,9 @@ FACT TYPE
 - **world**: User's life, preferences, rules, corrections, constraints, other people, and events (facts that would exist without this conversation)
 - **assistant**: Actions or experiences the assistant/agent actually performed while helping the user (requests, recommendations, help)
   ⚠️ CRITICAL for assistant facts: ALWAYS capture the user's request/question in the fact!
-  Include: what the user asked, what problem they wanted solved, what context they provided
-
-══════════════════════════════════════════════════════════════════════════
-ENTITIES - EXTRACT EVERYTHING
-══════════════════════════════════════════════════════════════════════════
-
-Extract ALL of the following from the fact:
-- People names (Emily, Alice, Dr. Smith)
-- Organizations (Google, MIT, local coffee shop)
-- Places (San Francisco, Brooklyn, Paris)
-- Significant objects mentioned (coffee maker, new car, wedding dress)
-- Abstract concepts/themes (friendship, career growth, loss, celebration)
-
-ALWAYS include "user" when fact is about the user.
-Extract anything that could help link related facts together."""
+  Include: what the user asked, what problem they wanted solved, what context they provided"""
+    + _VERBOSE_ENTITIES_SECTION
+)
 
 
 # Causal relationships section - appended when causal extraction is enabled
@@ -1488,15 +1684,16 @@ def _build_labels_prompt_section(labels_cfg: EntityLabelsConfig | list | None, f
         lines.append("")
 
     if has_classification_attrs:
+        also_in = "in the fact text or in 'entities'" if free_form_entities else "in the fact text"
         lines.append(
             "Fill a label whenever the content gives a value for it, even when the same words are also "
-            "in the fact text or in 'entities'. Leave it null/empty only when the content gives none."
+            f"{also_in}. Leave it null/empty only when the content gives none."
         )
         if any(attr.type in ("text", "multi-text") for attr in labels_cfg.attributes):
             lines.append(
                 'Example: for a group that collects names, the text "we run PostgreSQL, which everyone calls '
-                'Postgres or PG" gives ["PostgreSQL", "Postgres", "PG"] for that group, while entities can still '
-                'list "PostgreSQL".'
+                'Postgres or PG" gives ["PostgreSQL", "Postgres", "PG"] for that group'
+                + (', while entities can still list "PostgreSQL".' if free_form_entities else ".")
             )
         lines.append("")
 
@@ -1614,6 +1811,18 @@ class ExtractionPrompt:
     response_schema: type[BaseModel]
 
 
+def _without_free_form_entity_rules(prompt: str) -> str:
+    """Drop every block that asks for free-form entities, for a labels-only bank.
+
+    The labels section says not to add them and the parser keeps only label values,
+    so these rules would only contradict it (#7306). The examples lose their
+    ``entities=[...]`` too, since they show the output to imitate.
+    """
+    for block in (_ENTITIES_SECTION, _VERBOSE_ENTITIES_SECTION, _VERBATIM_ENTITIES_RULE):
+        prompt = prompt.replace(block, "")
+    return re.sub(r", entities=\[[^\]]*\]", "", prompt)
+
+
 def _build_extraction_prompt_and_schema(config) -> ExtractionPrompt:
     """
     Build extraction prompt and response schema based on config.
@@ -1719,6 +1928,8 @@ def _build_extraction_prompt_and_schema(config) -> ExtractionPrompt:
     free_form_entities = config.entities_allow_free_form
     labels_section = _build_labels_prompt_section(labels_cfg, free_form_entities)
     if labels_section:
+        if not free_form_entities:
+            prompt = _without_free_form_entity_rules(prompt)
         prompt = prompt + labels_section
 
     # Force the LLM to emit fact text in the configured language, regardless of
@@ -1787,12 +1998,14 @@ def build_chunk_prompt_parts(
     *,
     chunk: str,
     chunk_index: int = 0,
-    total_chunks: int = 1,
+    total_chunks: int | None = 1,
     event_date: datetime | None = None,
     context: str = "",
     metadata: dict[str, str] | None = None,
     agent_name: str | None = None,
     extraction_prompt: ExtractionPrompt | None = None,
+    context_before: str = "",
+    context_after: str = "",
 ) -> ChunkPromptParts:
     """Render the extraction messages for one chunk without calling the LLM.
 
@@ -1817,6 +2030,8 @@ def build_chunk_prompt_parts(
         mission_preamble=_retain_mission_preamble(config),
         output_language=config.llm_output_language,
         custom_instructions=_uses_custom_instructions(config),
+        context_before=context_before,
+        context_after=context_after,
     )
     return ChunkPromptParts(
         system_prompt=extraction_prompt.system_prompt,
@@ -1875,10 +2090,87 @@ def _numbering_phrase(count: int) -> str:
     return "1" if count <= 1 else f"1 to {count}"
 
 
+_NEIGHBOUR_RULE = (
+    "CONTEXT ONLY — NOT part of this chunk. Its facts are extracted from its own chunk, so extracting "
+    "them here stores them twice. Use it only to understand what the Content refers to: a reply to a "
+    "question or a list, a choice between options, a pronoun or a name."
+)
+# Repeated after the Content, next to where the model starts answering: with the rule only in the
+# headers, the model still extracted facts from the context (test_chunk_neighbour_context_llm.py).
+_NEIGHBOUR_REMINDER = (
+    "\n\nExtract facts ONLY from what the Content says. Anything that appears only in the CONTEXT ONLY "
+    "sections is not a fact of this chunk, even when it is about the user. Write each fact from the "
+    "Content so it makes sense on its own, naming what it refers to (the option chosen, the item "
+    "approved, the person meant) instead of 'option 1', 'the cheaper one' or 'her'."
+)
+_NEIGHBOUR_BEFORE_HEADER = f"BEFORE THIS CHUNK (the end of the previous chunk of the same document). {_NEIGHBOUR_RULE}"
+_NEIGHBOUR_AFTER_HEADER = f"AFTER THIS CHUNK (the start of the next chunk of the same document). {_NEIGHBOUR_RULE}"
+
+
+@dataclass(frozen=True)
+class _Neighbours:
+    before: str
+    after: str
+
+
+def _neighbour_context(limit: int, before: str, after: str) -> _Neighbours:
+    """The neighbouring text to show around a chunk, trimmed to ``limit`` tokens on each side.
+
+    The END of what came before and the START of what comes after: the part next to the boundary.
+    """
+    if limit <= 0:
+        return _Neighbours("", "")
+    # The tail of `before`: cut the head that leaves `limit` tokens, keep the rest.
+    total = count_tokens(before)
+    head = truncate_to_tokens(before, total - limit).text if total > limit else ""
+    return _Neighbours(before[len(head) :], truncate_to_tokens(after, limit).text)
+
+
+def _chunk_neighbours(limit: int, chunks: list[str], before: str, after: str) -> list[_Neighbours]:
+    """Each chunk's neighbours: the text's own chunks, and at the ends what surrounds the text."""
+    return [
+        _neighbour_context(
+            limit,
+            chunks[i - 1] if i > 0 else before,
+            chunks[i + 1] if i + 1 < len(chunks) else after,
+        )
+        for i in range(len(chunks))
+    ]
+
+
+@dataclass(frozen=True)
+class _ChunkLabel:
+    index: int
+    total: int | None  # None: the document's chunk count is not known here
+
+
+def _chunk_labels(count: int, document_index: int | None, document_count: int | None) -> list[_ChunkLabel]:
+    """Each chunk's place in its document, as the prompt's "Chunk: i/n" line shows it.
+
+    A text that is one chunk already cut from a longer document (``document_index`` set) is
+    labelled with that place, not as a whole document (#7305). Should it be cut again here,
+    its pieces share the label: the extra cut does not move it within the document.
+    """
+    if document_index is None:
+        return [_ChunkLabel(i, count) for i in range(count)]
+    return [_ChunkLabel(document_index, document_count)] * count
+
+
+def _chunk_place(chunk_index: int, total_chunks: int | None) -> str:
+    """The chunk's place as the prompt shows it: "3/5", or "3 of a longer document".
+
+    The second is for a slice of an oversized document, whose total is not counted: its slices
+    are cut and retained one at a time, so none sees the whole (#7305).
+    """
+    if total_chunks is None:
+        return f"{chunk_index + 1} of a longer document"
+    return f"{chunk_index + 1}/{total_chunks}"
+
+
 def _build_user_message(
     chunk: str,
     chunk_index: int,
-    total_chunks: int,
+    total_chunks: int | None,
     event_date: datetime | None,
     context: str,
     metadata: dict[str, str] | None = None,
@@ -1886,6 +2178,8 @@ def _build_user_message(
     mission_preamble: str = "",
     output_language: str | None = None,
     custom_instructions: bool = False,
+    context_before: str = "",
+    context_after: str = "",
 ) -> str:
     """Build user message for fact extraction.
 
@@ -1966,14 +2260,20 @@ def _build_user_message(
     reminders = [r for r in (reminder, _CUSTOM_INSTRUCTIONS_REMINDER if custom_instructions else "") if r]
     reminders_section = "".join(f"\n\n{r}" for r in reminders)
 
+    before_section = (
+        f"\n\n{_NEIGHBOUR_BEFORE_HEADER}\n<<<\n{_sanitize_text(context_before)}\n>>>" if context_before else ""
+    )
+    after_section = f"\n\n{_NEIGHBOUR_AFTER_HEADER}\n<<<\n{_sanitize_text(context_after)}\n>>>" if context_after else ""
+    reminder_section = _NEIGHBOUR_REMINDER if context_before or context_after else ""
+
     return f"""{mission_preamble}Extract facts from the following chunk.
 
-Chunk: {chunk_index + 1}/{total_chunks}
+Chunk: {_chunk_place(chunk_index, total_chunks)}
 Event Date: {event_date_str}
-Context: {sanitized_context}{metadata_section}{narrator_section}{attachment_section}
+Context: {sanitized_context}{metadata_section}{narrator_section}{attachment_section}{before_section}
 
 Content:
-{sanitized_chunk}{reminders_section}"""
+{sanitized_chunk}{after_section}{reminder_section}{reminders_section}"""
 
 
 def _build_request_body(batch_impl, config, prompt: str, user_message: str, response_schema: type) -> dict:
@@ -2043,7 +2343,9 @@ def _expected_fact_keys(response_schema: Any) -> list[str]:
     return list(fields) if fields else []
 
 
-def _shape_repair_message(observed_keys: Collection[str], expected_keys: Sequence[str]) -> str | None:
+def _shape_repair_message(
+    unreadable: int, total: int, foreign_keys: Collection[str], expected_keys: Sequence[str]
+) -> str | None:
     """The corrective turn for a model that answered in its own schema (#5280).
 
     Sent ONLY on a retry, and only as a user turn. Both matter: an endpoint that
@@ -2057,12 +2359,14 @@ def _shape_repair_message(observed_keys: Collection[str], expected_keys: Sequenc
     what the schema allows, ask again on the same prefix. Returns None when there
     is nothing concrete to report, so a vague scolding is never sent.
     """
-    if not observed_keys or not expected_keys:
+    if not unreadable or not expected_keys:
         return None
+    which = f"All {total}" if unreadable == total else f"{unreadable} of the {total}"
+    foreign = f"Keys you used that are not in the schema: {', '.join(sorted(foreign_keys))}\n" if foreign_keys else ""
     return (
-        "Your previous answer was discarded. Every fact in it used key names that are not "
-        "part of the output schema, so no fact could be read.\n"
-        f"Keys you used: {', '.join(sorted(observed_keys))}\n"
+        f'Your previous answer was discarded. {which} facts in it had no "what" key, '
+        "so they could not be read.\n"
+        f"{foreign}"
         # "valid", not "required": the schema's own required set is a subset of these
         # (entities, occurred_start and from_attachments are optional), and telling the
         # model every one of them is mandatory invites invented values for the rest.
@@ -2101,7 +2405,7 @@ def _coerce_fact_response(response: Any) -> dict[str, Any] | None:
 async def _extract_facts_from_chunk(
     chunk: str,
     chunk_index: int,
-    total_chunks: int,
+    total_chunks: int | None,
     event_date: datetime | None,
     context: str,
     llm_config: "AnyLLMProvider",
@@ -2111,6 +2415,8 @@ async def _extract_facts_from_chunk(
     attachment_loader: "AttachmentLoader | None" = None,
     vlm_config: "AnyLLMProvider | None" = None,
     extraction_prompt: ExtractionPrompt | None = None,
+    context_before: str = "",
+    context_after: str = "",
 ) -> tuple[list[dict[str, str]], TokenUsage]:
     """
     Extract facts from a single chunk (internal helper for parallel processing).
@@ -2136,6 +2442,8 @@ async def _extract_facts_from_chunk(
         metadata=metadata,
         agent_name=agent_name,
         extraction_prompt=extraction_prompt,
+        context_before=context_before,
+        context_after=context_after,
     )
     prompt = parts.system_prompt
     response_schema = parts.response_schema
@@ -2276,10 +2584,13 @@ async def _extract_facts_from_chunk(
             chunk_facts = []
             language_fields: list[GeneratedText] = []
             has_malformed_facts = False
-            # Keys the model actually put on the facts it sent, for the repair re-ask
-            # and the final error. Collected per attempt, not cumulatively: the
-            # correction must describe the answer it is correcting.
+            # The keys outside the schema on the facts that could not be read, and how
+            # many such facts there were, for the repair re-ask and the final error.
+            # Collected per attempt, not cumulatively: the correction must describe the
+            # answer it is correcting. Valid keys stay out — they used to be listed too,
+            # which told the model that what it got right was wrong (#7306).
             drifted_keys: set[str] = set()
+            unreadable_facts = 0
 
             # Handle malformed LLM responses
             coerced_response_json = _coerce_fact_response(extraction_response_json)
@@ -2368,7 +2679,8 @@ async def _extract_facts_from_chunk(
                         # cannot improve — skip it as quietly as before.
                         if not any(key in llm_fact for key in ("what", "factual_core", "text")):
                             has_malformed_facts = True
-                            drifted_keys.update(llm_fact.keys())
+                            unreadable_facts += 1
+                            drifted_keys.update(k for k in llm_fact if k not in expected_fact_keys)
                         continue
 
                 # Critical field: fact_type — "assistant" maps to "experience", everything else is "world".
@@ -2565,10 +2877,12 @@ async def _extract_facts_from_chunk(
                 # Tell the next attempt what was wrong with this one. Without it a model
                 # whose output shape is stable re-sends the same keys every attempt and
                 # the loop cannot converge — four identical discards, then a 500 (#5280).
-                repair_hint = _shape_repair_message(drifted_keys, expected_fact_keys)
+                repair_hint = _shape_repair_message(unreadable_facts, len(raw_facts), drifted_keys, expected_fact_keys)
                 refused_reply = extraction_response_json
                 if repair_hint is not None:
-                    logger.warning(f"Re-asking with the required fact keys; model used: {sorted(drifted_keys)}")
+                    logger.warning(
+                        f"Re-asking with the required fact keys; keys outside the schema: {sorted(drifted_keys)}"
+                    )
                 continue
 
             # Every fact the model returned was unusable, on every attempt. Raise
@@ -2587,7 +2901,7 @@ async def _extract_facts_from_chunk(
                 # read away: the keys will be the model's own invention, and the input
                 # token count will be far below the system prompt's size.
                 observed = (
-                    f" The model's facts used these keys instead: {', '.join(sorted(drifted_keys))}."
+                    f" The model's facts used these keys outside the schema: {', '.join(sorted(drifted_keys))}."
                     if drifted_keys
                     else ""
                 )
@@ -2625,7 +2939,7 @@ async def _extract_facts_from_chunk(
                 )
                 logger.error(
                     f"Fact extraction kept {len(chunk_facts)}/{len(raw_facts)} facts for chunk "
-                    f"{chunk_index + 1}/{total_chunks} after {outer_attempts} attempts{cause}"
+                    f"{_chunk_place(chunk_index, total_chunks)} after {outer_attempts} attempts{cause}"
                 )
 
             if language_context is not None and chunk_facts:
@@ -2702,7 +3016,7 @@ async def _extract_facts_from_chunk(
 async def _extract_facts_with_auto_split(
     chunk: str,
     chunk_index: int,
-    total_chunks: int,
+    total_chunks: int | None,
     event_date: datetime | None,
     context: str,
     llm_config: AnyLLMProvider,
@@ -2712,6 +3026,8 @@ async def _extract_facts_with_auto_split(
     attachment_loader: "AttachmentLoader | None" = None,
     vlm_config: "AnyLLMProvider | None" = None,
     extraction_prompt: ExtractionPrompt | None = None,
+    context_before: str = "",
+    context_after: str = "",
 ) -> tuple[list[dict[str, str]], TokenUsage]:
     """
     Extract facts from a chunk with automatic splitting if output exceeds token limits.
@@ -2758,12 +3074,14 @@ async def _extract_facts_with_auto_split(
             attachment_loader=attachment_loader,
             vlm_config=vlm_config,
             extraction_prompt=extraction_prompt,
+            context_before=context_before,
+            context_after=context_after,
         )
     except OutputTooLongError:
         # Output exceeded token limits - split the chunk and retry. Conversation
         # chunks are JSON arrays, so preserve array/turn boundaries when possible.
         logger.warning(
-            f"Output too long for chunk {chunk_index + 1}/{total_chunks} "
+            f"Output too long for chunk {_chunk_place(chunk_index, total_chunks)} "
             f"({len(chunk)} chars). Splitting and retrying..."
         )
 
@@ -2773,7 +3091,7 @@ async def _extract_facts_with_auto_split(
             # no facts and reports success, losing the content silently (#6129, same
             # rule as #1833). The floor still stops the recursion (#3172).
             raise RuntimeError(
-                f"Fact extraction failed: the LLM reply for chunk {chunk_index + 1}/{total_chunks} "
+                f"Fact extraction failed: the LLM reply for chunk {_chunk_place(chunk_index, total_chunks)} "
                 f"({len(chunk)} chars) exceeded the output token limit and the chunk is too small "
                 f"to split further. The model may be producing a runaway reply."
             )
@@ -2799,6 +3117,8 @@ async def _extract_facts_with_auto_split(
                 attachment_loader=attachment_loader,
                 vlm_config=vlm_config,
                 extraction_prompt=extraction_prompt,
+                context_before=context_before,
+                context_after=context_after,
             ),
             _extract_facts_with_auto_split(
                 chunk=second_half,
@@ -2813,6 +3133,8 @@ async def _extract_facts_with_auto_split(
                 attachment_loader=attachment_loader,
                 vlm_config=vlm_config,
                 extraction_prompt=extraction_prompt,
+                context_before=context_before,
+                context_after=context_after,
             ),
         ]
 
@@ -2841,6 +3163,10 @@ async def extract_facts_from_text(
     attachment_loader: "AttachmentLoader | None" = None,
     vlm_config: "AnyLLMProvider | None" = None,
     extraction_prompt: ExtractionPrompt | None = None,
+    context_before: str = "",
+    context_after: str = "",
+    document_chunk_index: int | None = None,
+    document_chunk_count: int | None = None,
 ) -> tuple[list[Fact], list[tuple[str, int]], TokenUsage]:
     """
     Extract semantic facts from conversational or narrative text using LLM.
@@ -2907,6 +3233,11 @@ async def extract_facts_from_text(
             f"chunk_size={config.retain_chunk_size:,}) - starting parallel LLM extraction"
         )
 
+    # A chunk's neighbours are the text's own chunks; at the ends, what the caller says
+    # surrounds this text (the streaming path hands each chunk in alone, with its neighbours).
+    neighbours = _chunk_neighbours(config.retain_chunk_context_tokens, chunks, context_before, context_after)
+    labels = _chunk_labels(len(chunks), document_chunk_index, document_chunk_count)
+
     # Transient LLM failures (timeouts, rate limits) are already retried inside
     # the provider's inner loop.  Content-quality retries (malformed facts) are
     # handled by the middle loop in _extract_facts_from_chunk.  Adding a third
@@ -2915,8 +3246,8 @@ async def extract_facts_from_text(
     tasks = [
         _extract_facts_with_auto_split(
             chunk=chunk,
-            chunk_index=i,
-            total_chunks=len(chunks),
+            chunk_index=labels[i].index,
+            total_chunks=labels[i].total,
             event_date=event_date,
             context=context,
             llm_config=llm_config,
@@ -2926,6 +3257,8 @@ async def extract_facts_from_text(
             attachment_loader=attachment_loader,
             vlm_config=vlm_config,
             extraction_prompt=extraction_prompt,
+            context_before=neighbours[i].before,
+            context_after=neighbours[i].after,
         )
         for i, chunk in enumerate(chunks)
     ]
@@ -3205,6 +3538,10 @@ async def extract_facts_from_contents_batch_api(
             max_attachments_per_chunk=config.retain_max_attachments_per_chunk,
         )
 
+        neighbours = _chunk_neighbours(
+            config.retain_chunk_context_tokens, chunks, item.context_before, item.context_after
+        )
+        labels = _chunk_labels(len(chunks), item.document_chunk_index, item.document_chunk_count)
         for chunk_index_in_content, chunk in enumerate(chunks):
             all_chunks_info.append((chunk, content_index, chunk_index_in_content, item.event_date, item.context))
 
@@ -3214,14 +3551,16 @@ async def extract_facts_from_contents_batch_api(
             # Build user message using helper function
             user_message = _build_user_message(
                 chunk,
-                chunk_index_in_content,
-                len(chunks),
+                labels[chunk_index_in_content].index,
+                labels[chunk_index_in_content].total,
                 item.event_date,
                 item.context,
                 item.metadata or None,
                 mission_preamble=_retain_mission_preamble(config),
                 output_language=config.llm_output_language,
                 custom_instructions=_uses_custom_instructions(config),
+                context_before=neighbours[chunk_index_in_content].before,
+                context_after=neighbours[chunk_index_in_content].after,
             )
 
             # Build request body using helper function
@@ -3830,6 +4169,10 @@ async def extract_facts_from_contents(
             attachment_loader=attachment_loader,
             vlm_config=vlm_config,
             extraction_prompt=extraction_prompt,
+            context_before=item.context_before,
+            context_after=item.context_after,
+            document_chunk_index=item.document_chunk_index,
+            document_chunk_count=item.document_chunk_count,
         )
         fact_extraction_tasks.append(task)
 

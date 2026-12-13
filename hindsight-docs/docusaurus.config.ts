@@ -12,7 +12,43 @@ const umamiWebsiteId = process.env.UMAMI_WEBSITE_ID;
 // points at the thing we want people to do, not off-site. The paper used to live
 // here and now sits in the homepage hero, which is where a visitor who wants
 // evidence is already looking.
-const ANNOUNCEMENT_BAR = 'New: <strong>Introducing Hindsight Models</strong>: memory 2.5x cheaper and 2x faster, with better answers. <a href="/blog/2026/11/03/hindsight-models">Read the post →</a>';
+// Path prefix the site is served under (see `baseUrl` below). Raw HTML strings
+// in this file are not rewritten by Docusaurus, so internal links in them are
+// built with this prefix.
+// Defaults to /oss/: the site is published as hindsight.ai/oss (the main website proxies
+// /oss to this build). DOCS_BASE_URL=/ builds it as a standalone site.
+const BASE_URL = (process.env.DOCS_BASE_URL || '/oss/').replace(/\/?$/, '/');
+
+// Where the site is published (see `url` below).
+const SITE_URL = (process.env.DOCS_SITE_URL || 'https://hindsight.ai').replace(/\/$/, '');
+// The site's own pages, as an absolute URL prefix.
+const SITE_ROOT = `${SITE_URL}${BASE_URL.replace(/\/$/, '')}`;
+// Served under a path prefix, the site is a section of the main website at
+// SITE_URL, so the header and footer link back to it. Served at the root, it
+// is its own site and the main website is the company's.
+const EMBEDDED = BASE_URL !== '/';
+const MAIN_SITE_URL = EMBEDDED ? SITE_URL : 'https://hindsight.ai';
+// The hosted app: "Start free" and the sign-up buttons.
+const APP_URL = (process.env.DOCS_APP_URL || 'https://ui.hindsight.ai').replace(/\/$/, '');
+
+// Markdown links written as absolute URLs to this site point at wherever it is
+// published now, so a build for another host or prefix doesn't send readers to
+// the published site (or to its old address). Only link targets change; URLs in
+// code blocks and prose stay.
+const PUBLISHED_SITE_ROOT = 'https://hindsight.ai/oss';
+function rewriteSelfLinks(content: string): string {
+  let out = content
+    .replace(/\]\(https:\/\/hindsight\.vectorize\.io(?=[/)#?\s])/g, `](${SITE_ROOT}`)
+    .replace(/href="https:\/\/hindsight\.vectorize\.io(?=[/"#?])/g, `href="${SITE_ROOT}`);
+  if (SITE_ROOT !== PUBLISHED_SITE_ROOT) {
+    out = out
+      .replace(/\]\(https:\/\/hindsight\.ai\/oss(?=[/)#?\s])/g, `](${SITE_ROOT}`)
+      .replace(/href="https:\/\/hindsight\.ai\/oss(?=[/"#?])/g, `href="${SITE_ROOT}`);
+  }
+  return out;
+}
+
+const ANNOUNCEMENT_BAR = `<strong>Vectorize is now Hindsight AI.</strong> Same team, same open source project, a new name and a new home at hindsight.ai. <a href="${MAIN_SITE_URL}/blog/vectorize-is-now-hindsight-ai" target="_self">Read the announcement →</a>`;
 
 const config: Config = {
   title: 'Hindsight',
@@ -42,12 +78,21 @@ const config: Config = {
 
   markdown: {
     mermaid: true,
+    preprocessor: ({fileContent}) => rewriteSelfLinks(fileContent),
   },
 
-  url: 'https://hindsight.vectorize.io',
-  baseUrl: '/',
+  // Where the site is published. Overridable so the same source can be built
+  // for another host or under a path prefix (e.g. DOCS_BASE_URL=/oss/); the
+  // defaults are the current site.
+  url: SITE_URL,
+  baseUrl: BASE_URL,
 
-  organizationName: 'vectorize-io',
+  customFields: {
+    appUrl: APP_URL,
+    mainSiteUrl: MAIN_SITE_URL,
+  },
+
+  organizationName: 'hindsightai',
   projectName: 'hindsight',
   trailingSlash: false,
 
@@ -261,7 +306,7 @@ const config: Config = {
   themeConfig: {
     ...(ANNOUNCEMENT_BAR && {
       announcementBar: {
-        id: 'inference-launch',
+        id: 'hindsight-ai-rename', // new id: shows again to visitors who closed the last one
         content: ANNOUNCEMENT_BAR,
         backgroundColor: '#0074d9',
         textColor: '#ffffff',
@@ -282,6 +327,8 @@ const config: Config = {
         alt: 'Hindsight Logo',
         src: 'img/logo.png',
         style: { height: '32px' },
+        // Under a prefix the logo is the main site's, so it goes to its home.
+        ...(EMBEDDED ? {href: MAIN_SITE_URL, target: '_self'} : {}),
       },
       items: [
         {
@@ -311,7 +358,7 @@ const config: Config = {
           className: 'navbar-item-changelog',
         },
         {
-          href: 'https://learn.hindsight.vectorize.io',
+          href: 'https://learn.hindsight.ai',
           position: 'left',
           label: 'Academy',
           className: 'navbar-item-academy',
@@ -353,17 +400,17 @@ const config: Config = {
               customProps: { icon: 'lu-book-open' },
             },
             {
-              href: 'https://vectorize.io/slack',
+              href: `${MAIN_SITE_URL}/slack`,
               label: 'Community',
               customProps: { icon: 'si-slack' },
             },
             {
-              href: 'https://benchmarks.hindsight.vectorize.io/',
+              href: 'https://benchmarks.hindsight.ai/',
               label: 'Benchmarks',
               customProps: { icon: 'lu-chart-bar' },
             },
             {
-              href: 'https://benchmarks.hindsight.vectorize.io/',
+              href: 'https://benchmarks.hindsight.ai/',
               label: 'Which Model Should I Use?',
               customProps: { icon: 'lu-cpu' },
             },
@@ -375,7 +422,7 @@ const config: Config = {
           ],
         },
         {
-          href: 'https://github.com/vectorize-io/hindsight',
+          href: 'https://github.com/hindsightai/hindsight',
           position: 'right',
           label: 'GitHub',
           className: 'header-github-link',
@@ -383,7 +430,7 @@ const config: Config = {
         // Rendered last on the right (after the color-mode toggle) by
         // src/theme/Navbar/Content — the only call to action up there.
         {
-          href: 'https://ui.hindsight.vectorize.io',
+          href: APP_URL,
           position: 'right',
           // "Sign up" names a cost; "Start free" names what you get. Same link.
           label: 'Start free',
@@ -436,11 +483,11 @@ const config: Config = {
             },
             {
               label: 'Academy',
-              href: 'https://learn.hindsight.vectorize.io',
+              href: 'https://learn.hindsight.ai',
             },
             {
               label: 'Hindsight Cloud',
-              href: 'https://ui.hindsight.vectorize.io',
+              href: APP_URL,
             },
           ],
         },
@@ -449,20 +496,21 @@ const config: Config = {
           items: [
             {
               label: 'GitHub',
-              href: 'https://github.com/vectorize-io/hindsight',
+              href: 'https://github.com/hindsightai/hindsight',
             },
             {
               label: 'Slack',
-              href: 'https://vectorize.io/slack',
+              href: `${MAIN_SITE_URL}/slack`,
             },
             {
-              label: 'Vectorize',
-              href: 'https://vectorize.io',
+              label: 'Hindsight AI',
+              href: MAIN_SITE_URL,
+              ...(EMBEDDED ? {target: '_self'} : {}),
             },
           ],
         },
       ],
-      copyright: `Copyright © ${new Date().getFullYear()} <a href="https://vectorize.io">Vectorize, Inc.</a>`,
+      copyright: `Copyright © ${new Date().getFullYear()} <a href="${MAIN_SITE_URL}">Vectorize AI, Inc.</a>`,
     },
     prism: {
       theme: prismThemes.github,

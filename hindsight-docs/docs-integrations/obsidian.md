@@ -6,7 +6,7 @@ description: "Sync your Obsidian vault into Hindsight and chat with an agent gro
 
 # Obsidian
 
-Give your [Obsidian](https://obsidian.md) vault an agent that actually knows your notes, powered by [Hindsight](https://hindsight.vectorize.io). The plugin syncs your vault into a Hindsight bank and adds a chat panel whose answers are grounded on your notes — and cite them.
+Give your [Obsidian](https://obsidian.md) vault an agent that actually knows your notes, powered by [Hindsight](https://hindsight.ai/oss). The plugin syncs your vault into a Hindsight bank and adds a chat panel whose answers are grounded on your notes — and cite them.
 
 [View Changelog →](/changelog/integrations/obsidian)
 
@@ -44,7 +44,7 @@ Your own frontmatter `tags`/`aliases` are carried through too.
 
 ## Installation
 
-> ✨ **Recommended:** [Hindsight Cloud](https://ui.hindsight.vectorize.io) — sign up free, get an API key, and skip self-hosting.
+> ✨ **Recommended:** [Hindsight Cloud](https://ui.hindsight.ai) — sign up free, get an API key, and skip self-hosting.
 
 While the plugin is in beta it installs via [BRAT](https://github.com/TfTHacker/obsidian42-brat): add the repository [`vectorize-io/hindsight-obsidian`](https://github.com/vectorize-io/hindsight-obsidian) (the dedicated plugin repo BRAT installs from) and enable it in **Settings → Community plugins**.
 
@@ -62,10 +62,12 @@ Open **Settings → Hindsight**:
 
 | Setting                   | Default                              | Description                                                                     |
 | ------------------------- | ------------------------------------ | ------------------------------------------------------------------------------- |
-| API URL                   | `https://api.hindsight.vectorize.io` | Hindsight server (use `http://localhost:8888` for self-hosted)                  |
+| API URL                   | `https://api.hindsight.ai` | Hindsight server (use `http://localhost:8888` for self-hosted)                  |
 | API key                   | —                                    | Hindsight Cloud API key                                                         |
 | Bank name                 | `obsidian`                           | Shared bank for all vaults (separated by `vault:` tags)                         |
 | Include / exclude folders | —                                    | Limit which notes sync                                                          |
+| Exclude tags | — | Notes whose frontmatter `tags` include one of these (e.g. `private`) never sync; already-synced ones are removed |
+| Retain strategy | bank default | Named retain strategy on the bank for every note; a note's frontmatter `hindsight_retain_strategy` overrides it |
 | Sync on edit              | on                                   | Re-ingest notes automatically as you edit                                       |
 | Date facts by             | creation time                        | Last-edit time dates facts by frontmatter `updated`/`modified`, else file mtime |
 | Default chat depth        | low                                  | Reflect budget for chat answers                                                 |
@@ -87,12 +89,12 @@ npm install -g @vectorize-io/hindsight-obsidian
 # one-shot reconcile (cron-friendly)
 hindsight-obsidian-sync reconcile \
   --vault ~/Vaults/Brain --bank my-vault \
-  --api-url https://api.hindsight.vectorize.io --api-token hsk_...
+  --api-url https://api.hindsight.ai --api-token hsk_...
 
 # or keep it running and sync changes live
 hindsight-obsidian-sync reconcile --vault ~/Vaults/Brain --bank my-vault --watch
 ```
 
-`--api-url` / `--api-token` fall back to `HINDSIGHT_API_URL` / `HINDSIGHT_API_TOKEN`. Other flags: `--include` / `--exclude` (repeatable), `--vault-name`, `--prefix-doc-id`, `--timestamp-from <created|updated>` (date facts by the note's creation time, the default, or its last edit — use `updated` for notes you keep editing), and `--index`.
+`--api-url` / `--api-token` fall back to `HINDSIGHT_API_URL` / `HINDSIGHT_API_TOKEN`. Other flags: `--include` / `--exclude` (repeatable), `--exclude-tag <tag>` (repeatable; keep notes with this frontmatter tag out of the bank, removing them if already synced), `--retain-strategy <name>` (default retain strategy; a note's `hindsight_retain_strategy` frontmatter overrides it), `--vault-name`, `--prefix-doc-id`, `--timestamp-from <created|updated>` (date facts by the note's creation time, the default, or its last edit — use `updated` for notes you keep editing), and `--index`.
 
-The sync index (the CLI's equivalent of the plugin's `data.json`) defaults to `~/.hindsight/obsidian/<vault>.json` — deliberately **outside** the vault so Obsidian Sync never propagates it. If you run the CLI and the plugin against the same bank and vault, keep their scope settings identical (include/exclude, vault name, `prefix-doc-id`): each keeps its own index and a reconcile prunes only what its own index tracks, so mismatched scope could let one delete documents the other owns.
+The sync index (the CLI's equivalent of the plugin's `data.json`) defaults to `~/.hindsight/obsidian/<vault>.json` — deliberately **outside** the vault so Obsidian Sync never propagates it. If you run the CLI and the plugin against the same bank and vault, keep their scope settings identical (include/exclude folders and tags, vault name, `prefix-doc-id`): each keeps its own index and a reconcile prunes only what its own index tracks, so mismatched scope could let one delete documents the other owns.

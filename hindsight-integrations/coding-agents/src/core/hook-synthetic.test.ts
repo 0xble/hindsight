@@ -24,7 +24,13 @@ vi.mock("./config", async (importOriginal) => {
   return {
     ...actual,
     loadConfig: vi.fn(() =>
-      actual.resolveConfig({ bankId: "hook-synthetic-test", autoSeed: false, autoUpdate: false })
+      actual.resolveConfig({
+        serverMode: "self-hosted",
+        apiUrl: "http://127.0.0.1:8888",
+        bankId: "hook-synthetic-test",
+        autoSeed: false,
+        autoUpdate: false,
+      })
     ),
   };
 });
@@ -197,6 +203,7 @@ describe("automatic memory injection excludes synthetic hook prompts", () => {
         session_id: basename(root),
       });
       await runHook(HOOK_HARNESSES["claude-code"].prompt, factory);
+      expect(loadConfig).toHaveBeenCalledTimes(1);
       expect(factory).toHaveBeenCalledTimes(1);
       expect(factory.mock.results[0].value.reflect).toHaveBeenCalledWith(
         buildReflectQuery(prompt),

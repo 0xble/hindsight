@@ -204,6 +204,9 @@ import type {
   GetKnowledgePassageMediaResponses,
   GetLivenessData,
   GetLivenessResponses,
+  GetMemoriesData,
+  GetMemoriesErrors,
+  GetMemoriesResponses,
   GetMemoriesTimeseriesData,
   GetMemoriesTimeseriesErrors,
   GetMemoriesTimeseriesResponses,
@@ -233,6 +236,9 @@ import type {
   GetPageTreeResponses,
   GetReadinessData,
   GetReadinessResponses,
+  GetStatsSummaryData,
+  GetStatsSummaryErrors,
+  GetStatsSummaryResponses,
   GetVersionData,
   GetVersionResponses,
   HealthEndpointHealthGetData,
@@ -371,6 +377,9 @@ import type {
   SearchKnowledgeBaseData,
   SearchKnowledgeBaseErrors,
   SearchKnowledgeBaseResponses,
+  SearchMentalModelsData,
+  SearchMentalModelsErrors,
+  SearchMentalModelsResponses,
   SearchPagesData,
   SearchPagesErrors,
   SearchPagesResponses,
@@ -601,6 +610,33 @@ export const listKnowledgeDocuments = <ThrowOnError extends boolean = false>(
   >({ url: "/v1/default/knowledge-banks/{bank_id}/documents", ...options });
 
 /**
+ * Download a document's original file
+ */
+export const getKnowledgeDocumentFile = <ThrowOnError extends boolean = false>(
+  options: Options<GetKnowledgeDocumentFileData, ThrowOnError>
+) =>
+  (options.client ?? client).get<
+    GetKnowledgeDocumentFileResponses,
+    GetKnowledgeDocumentFileErrors,
+    ThrowOnError
+  >({ url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/file", ...options });
+
+/**
+ * Stream a passage's media (page image, image, audio or video window)
+ */
+export const getKnowledgePassageMedia = <ThrowOnError extends boolean = false>(
+  options: Options<GetKnowledgePassageMediaData, ThrowOnError>
+) =>
+  (options.client ?? client).get<
+    GetKnowledgePassageMediaResponses,
+    GetKnowledgePassageMediaErrors,
+    ThrowOnError
+  >({
+    url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/passages/{index}/media",
+    ...options,
+  });
+
+/**
  * Delete a document
  */
 export const deleteKnowledgeDocument = <ThrowOnError extends boolean = false>(
@@ -695,33 +731,6 @@ export const listKnowledgeBankTags = <ThrowOnError extends boolean = false>(
     ListKnowledgeBankTagsErrors,
     ThrowOnError
   >({ url: "/v1/default/knowledge-banks/{bank_id}/tags", ...options });
-
-/**
- * Download a document's original file
- */
-export const getKnowledgeDocumentFile = <ThrowOnError extends boolean = false>(
-  options: Options<GetKnowledgeDocumentFileData, ThrowOnError>
-) =>
-  (options.client ?? client).get<
-    GetKnowledgeDocumentFileResponses,
-    GetKnowledgeDocumentFileErrors,
-    ThrowOnError
-  >({ url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/file", ...options });
-
-/**
- * Stream a passage's media (page image, image, audio or video window)
- */
-export const getKnowledgePassageMedia = <ThrowOnError extends boolean = false>(
-  options: Options<GetKnowledgePassageMediaData, ThrowOnError>
-) =>
-  (options.client ?? client).get<
-    GetKnowledgePassageMediaResponses,
-    GetKnowledgePassageMediaErrors,
-    ThrowOnError
-  >({
-    url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/passages/{index}/media",
-    ...options,
-  });
 
 /**
  * Search passages by meaning: a text, image or video query, alone or combined
@@ -940,6 +949,23 @@ export const revertCurationBatch = <ThrowOnError extends boolean = false>(
   });
 
 /**
+ * Get memory units by ID
+ *
+ * Get up to 100 memory units by ID in one request, each with the same fields GET /memories/{memory_id} returns, keyed by ID. An ID that does not exist or is outside the caller's access is listed in `missing` and does not stop the others. A malformed ID fails the request with 400.
+ */
+export const getMemories = <ThrowOnError extends boolean = false>(
+  options: Options<GetMemoriesData, ThrowOnError>
+) =>
+  (options.client ?? client).post<GetMemoriesResponses, GetMemoriesErrors, ThrowOnError>({
+    url: "/v1/default/banks/{bank_id}/memories/get",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  });
+
+/**
  * Get memory unit
  *
  * Get a single memory unit by ID with all its metadata including entities and tags. Note: the 'history' field is deprecated and always returns an empty list - use GET /memories/{memory_id}/history instead.
@@ -1121,6 +1147,19 @@ export const getMemoriesTimeseries = <ThrowOnError extends boolean = false>(
   >({ url: "/v1/default/banks/{bank_id}/stats/memories-timeseries", ...options });
 
 /**
+ * Memories over a window, summed up
+ *
+ * Aggregates of a bank's memories and documents between two dates, computed in the database: counts per UTC hour by fact type, documents and their coding agents, the most mentioned entities, the strongest observation and the first memory. No memory list crosses the wire. Every answer but the hours is optional: null when the memory store can't give it within bounded work.
+ */
+export const getStatsSummary = <ThrowOnError extends boolean = false>(
+  options: Options<GetStatsSummaryData, ThrowOnError>
+) =>
+  (options.client ?? client).get<GetStatsSummaryResponses, GetStatsSummaryErrors, ThrowOnError>({
+    url: "/v1/default/banks/{bank_id}/stats/summary",
+    ...options,
+  });
+
+/**
  * List entities
  *
  * List all entities (people, organizations, etc.) known by the bank, ordered by mention count. Supports pagination.
@@ -1222,6 +1261,20 @@ export const createMentalModel = <ThrowOnError extends boolean = false>(
       ...options.headers,
     },
   });
+
+/**
+ * Hybrid search over mental models (BM25 + vector)
+ *
+ * Hybrid search across all of a bank's mental models, including the ones that back pages: a full-text (BM25) match and a vector-similarity match, Reciprocal-Rank-Fusion fused. No reranker — tuned for latency.
+ */
+export const searchMentalModels = <ThrowOnError extends boolean = false>(
+  options: Options<SearchMentalModelsData, ThrowOnError>
+) =>
+  (options.client ?? client).get<
+    SearchMentalModelsResponses,
+    SearchMentalModelsErrors,
+    ThrowOnError
+  >({ url: "/v1/default/banks/{bank_id}/mental-models/search", ...options });
 
 /**
  * Delete mental model

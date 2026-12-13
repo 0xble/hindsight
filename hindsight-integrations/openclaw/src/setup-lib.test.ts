@@ -100,6 +100,18 @@ describe("ensurePluginConfig", () => {
 
   // Regression: openclaw 2026.4.24+ silently drops conversation hooks
   // (e.g. agent_end → retain) for non-bundled plugins unless this flag is set.
+  it("gives Hindsight the memory slot, or OpenClaw keeps it disabled", () => {
+    const fresh: OpenClawConfigShape = {};
+    ensurePluginConfig(fresh);
+    expect(fresh.plugins?.slots?.memory).toBe(PLUGIN_ID);
+
+    const onMemoryCore: OpenClawConfigShape = {
+      plugins: { slots: { memory: "memory-core", other: "kept" } },
+    };
+    ensurePluginConfig(onMemoryCore);
+    expect(onMemoryCore.plugins?.slots).toEqual({ memory: PLUGIN_ID, other: "kept" });
+  });
+
   describe("hooks.allowConversationAccess", () => {
     it("sets allowConversationAccess=true on a fresh config", () => {
       const cfg: OpenClawConfigShape = {};
@@ -113,7 +125,7 @@ describe("ensurePluginConfig", () => {
           entries: {
             [PLUGIN_ID]: {
               enabled: true,
-              config: { hindsightApiUrl: "https://api.hindsight.vectorize.io" },
+              config: { hindsightApiUrl: "https://api.hindsight.ai" },
             },
           },
         },
@@ -121,7 +133,7 @@ describe("ensurePluginConfig", () => {
       ensurePluginConfig(cfg);
       expect(cfg.plugins?.entries?.[PLUGIN_ID]?.hooks?.allowConversationAccess).toBe(true);
       expect(cfg.plugins?.entries?.[PLUGIN_ID]?.config?.hindsightApiUrl).toBe(
-        "https://api.hindsight.vectorize.io"
+        "https://api.hindsight.ai"
       );
     });
 
@@ -381,7 +393,7 @@ describe("applyEmbeddedMode", () => {
 describe("summarize*", () => {
   it("produces human-readable mode summaries", () => {
     expect(summarizeCloud({ tokenEnvVar: "HINDSIGHT_CLOUD_TOKEN" })).toBe(
-      "Cloud → https://api.hindsight.vectorize.io (token from ${HINDSIGHT_CLOUD_TOKEN})"
+      "Cloud → https://api.hindsight.ai (token from ${HINDSIGHT_CLOUD_TOKEN})"
     );
     expect(summarizeApi({ apiUrl: "https://api.example.com", tokenEnvVar: "T" })).toBe(
       "External API → https://api.example.com (token from ${T})"

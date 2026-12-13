@@ -34,7 +34,7 @@ from urllib.parse import parse_qs, urlparse, urlunparse
 
 import aiohttp
 import httpx  # noqa: TID251 -- request metadata for the SDK timeout exception only
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, LengthFinishReasonError
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, LengthFinishReasonError, Timeout
 
 from hindsight_api.config import get_config
 from hindsight_api.engine.aiohttp_session import LoopLocalSession, UpstreamHTTPError, raise_for_status
@@ -58,10 +58,13 @@ from hindsight_api.engine.llm_transport import (
     build_sdk_timeout,
     describe_llm_error,
 )
-from hindsight_api.engine.llm_wrapper import parse_llm_json
+from hindsight_api.engine.llm_wrapper import parse_llm_json, validate_reply
 from hindsight_api.engine.providers.llm_debug import dump_request_on_4xx
-from hindsight_api.engine.providers.openai_compatible_headers import with_openai_compatible_user_agent
-from hindsight_api.engine.providers.tools_via_schema import native_call_reply
+from hindsight_api.engine.providers.openai_compatible_headers import (
+    with_openai_compatible_user_agent,
+    with_openrouter_attribution,
+)
+from hindsight_api.engine.providers.tools_via_schema import native_call_reply, with_schema_on_turn
 from hindsight_api.engine.remote_retry import jittered_backoff
 from hindsight_api.engine.response_models import (
     BatchRequest,
@@ -648,22 +651,74 @@ def _content_text(content: Any) -> str:
     return ""
 
 
-def _prepend_text(content: Any, text: str) -> Any:
-    """``text`` put in front of a message's text, keeping any image/file parts.
+def _append_text(content: Any, text: str) -> Any:
+    """``text`` put after a message's text, keeping any image/file parts.
 
-    A part list (multimodal) gets it in its first text part, or in a new text part when
-    the message is images only.
+    After, not in front: the last user turn of a tool loop opens with the previous turn's tool
+    result, which the next turn sends again, so text put in front of it broke the provider's
+    cached prefix there on every turn (#6422). A part list (multimodal) gets it in its last
+    text part, or in a new text part when the message is images only.
     """
     if isinstance(content, str):
-        return f"{text}\n\n{content}"
+        return f"{content}\n\n{text}"
     parts = list(content)
-    for i, part in enumerate(parts):
+    for i in range(len(parts) - 1, -1, -1):
+        part = parts[i]
         if isinstance(part, dict) and part.get("type") in _TEXT_PART_TYPES:
-            parts[i] = {**part, "text": f"{text}\n\n{part.get('text', '')}"}
+            parts[i] = {**part, "text": f"{part.get('text', '')}\n\n{text}"}
             return parts
     # Responses-API parts are typed input_*; chat parts are plain.
     responses_shape = any(isinstance(p, dict) and str(p.get("type", "")).startswith("input_") for p in parts)
-    return [{"type": "input_text" if responses_shape else "text", "text": text}, *parts]
+    return [*parts, {"type": "input_text" if responses_shape else "text", "text": text}]
+
+
+#: ``data:<media type>;base64,<payload>`` — the OpenAI-style image part's URL form.
+_DATA_URI_RE = re.compile(r"^data:[\w.+-]+/[\w.+-]+;base64,(?P<data>.*)$", re.DOTALL)
+
+
+def _to_ollama_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Translate OpenAI-style content-part lists into Ollama's native /api/chat shape.
+
+    Native ``/api/chat`` takes ``content`` as a plain string and images as a
+    sibling ``images`` list of bare base64 (no ``data:`` prefix); a part list in
+    ``content`` is rejected with "cannot unmarshal array" (#6353). Text parts
+    are joined in order; string-content messages pass through untouched. Parts
+    Ollama has no field for (URL images, PDFs) raise ``ValueError``.
+    """
+    converted: list[dict[str, Any]] = []
+    for message in messages:
+        content = message.get("content")
+        if not isinstance(content, list):
+            converted.append(message)
+            continue
+        texts: list[str] = []
+        images: list[str] = []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind in _TEXT_PART_TYPES:
+                texts.append(part.get("text", ""))
+            elif kind == "image_url":
+                match = _DATA_URI_RE.match((part.get("image_url") or {}).get("url", ""))
+                if match is None:
+                    # Ollama only takes inline base64; it cannot fetch a URL.
+                    raise ValueError("Ollama native API needs images as base64 data URIs, got a URL")
+                images.append(match.group("data"))
+            else:
+                # Ollama has no document input. Failing beats silently retaining a
+                # memory with the PDF missing from it.
+                name = (part.get("file") or {}).get("filename") if kind == "file" else None
+                raise ValueError(
+                    f"Ollama cannot read {kind!r} attachments{f' ({name})' if name else ''}; "
+                    "only images are supported. Use a provider with document input (e.g. Gemini, Anthropic) "
+                    "as the vision provider, or send the document's text instead."
+                )
+        native = {**message, "content": "\n\n".join(t for t in texts if t)}
+        if images:
+            native["images"] = images
+        converted.append(native)
+    return converted
 
 
 def _ensure_json_word_in_user_message(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -687,7 +742,7 @@ def _ensure_json_word_in_user_message(messages: list[dict[str, Any]]) -> list[di
         return normalized
 
     last_user = user_indexes[-1]
-    normalized[last_user]["content"] = _prepend_text(normalized[last_user]["content"], JSON_MODE_USER_HINT)
+    normalized[last_user]["content"] = _append_text(normalized[last_user]["content"], JSON_MODE_USER_HINT)
     return normalized
 
 
@@ -1089,6 +1144,9 @@ class OpenAICompatibleLLM(LLMInterface):
             parse_cache_affinity(cache_affinity), self.provider, self.base_url
         )
 
+        if self.provider == "openrouter":
+            default_headers = with_openrouter_attribution(default_headers)
+
         # Create OpenAI client — extract query params from base_url (e.g. Azure api-version)
         client_kwargs: dict[str, Any] = {
             "api_key": self.api_key,
@@ -1108,8 +1166,10 @@ class OpenAICompatibleLLM(LLMInterface):
         if self.timeout:
             # Per-phase, not a bare float: a float sets connect to the full request
             # budget too, so an endpoint that never completes its handshake stalls for
-            # the whole llm_timeout instead of failing in seconds (issue #3881).
-            client_kwargs["timeout"] = build_sdk_timeout(self.timeout)
+            # the whole llm_timeout instead of failing in seconds (issue #3881). Built with
+            # openai's own Timeout: openai 3.x runs on httpx2 and rejects an httpx.Timeout
+            # at construction, while 2.x re-exports httpx's, so it fits both (#7065).
+            client_kwargs["timeout"] = build_sdk_timeout(self.timeout, Timeout)
 
         self._client = AsyncOpenAI(**client_kwargs)
         # Ollama's native /api/chat is not reachable through the SDK, so that path
@@ -1424,9 +1484,14 @@ class OpenAICompatibleLLM(LLMInterface):
                 # told about (event dates on 0 of 390 facts, 252 of 402 with the text).
                 enforce = schema is not None and self._supports_json_mode(scope) and self._enforces_schema()
                 if schema is not None:
-                    schema_msg = f"\n\n{_SCHEMA_INSTRUCTION}\n{json.dumps(schema, indent=2, ensure_ascii=False)}"
+                    schema_msg = (
+                        f"\n\n{_SCHEMA_INSTRUCTION}\n{json.dumps(schema, separators=(',', ':'), ensure_ascii=False)}"
+                    )
 
-                    if call_params["messages"] and call_params["messages"][0].get("role") == "system":
+                    on_turn = with_schema_on_turn(call_params["messages"], schema_msg)
+                    if on_turn is not None:
+                        call_params["messages"] = on_turn
+                    elif call_params["messages"] and call_params["messages"][0].get("role") == "system":
                         first_msg = call_params["messages"][0]
                         if isinstance(first_msg, dict) and isinstance(first_msg.get("content"), str):
                             first_msg["content"] += schema_msg
@@ -1551,7 +1616,7 @@ class OpenAICompatibleLLM(LLMInterface):
                     if skip_validation:
                         result = json_data
                     else:
-                        result = response_format.model_validate(json_data)
+                        result = validate_reply(response_format, json_data)
                 else:
                     async with attempt_context() if attempt_context is not None else nullcontext():
                         set_stage(f"llm.{self.provider}.{scope}.attempt={attempt + 1}/{max_retries + 1}")
@@ -1679,62 +1744,65 @@ class OpenAICompatibleLLM(LLMInterface):
                     e, provider=self.provider, model=self.model, scope=scope, max_backoff=max_backoff
                 )
 
-                # Handle tool_use_failed error - model outputted in tool call format
+                # Groq rejects a reply that makes a native tool call when the request
+                # declared no tools: 400 "Tool choice is none, but model called a tool",
+                # code tool_use_failed, the call in failed_generation. gpt-oss does this
+                # on schema tool turns, which describe functions in the prompt but send
+                # no tools (#6832). Retrying resends the same request and mostly fails
+                # the same way, so read the call from the error, as native_call_reply
+                # reads one from a reply that arrived (#6520).
+                # The openai SDK unwraps the top-level "error" key into e.body; the old
+                # check read e.body["error"] and so never fired. It also built an
+                # {"actions": [...]} shape no tool turn's schema has since asked for.
                 if e.status_code == 400 and response_format is not None:
                     try:
-                        error_body = e.body if hasattr(e, "body") else {}
-                        if isinstance(error_body, dict):
-                            error_info: dict[str, Any] = error_body.get("error") or {}
-                            if error_info.get("code") == "tool_use_failed":
-                                failed_gen = error_info.get("failed_generation", "")
-                                if failed_gen:
-                                    # Parse tool call format and convert to expected format
-                                    tool_call = json.loads(failed_gen)
-                                    tool_name = tool_call.get("name", "")
-                                    tool_args = tool_call.get("arguments", {})
-                                    converted = {"actions": [{"tool": tool_name, **tool_args}]}
-                                    if skip_validation:
-                                        result = converted
-                                    else:
-                                        result = response_format.model_validate(converted)
+                        body: Any = e.body if isinstance(e.body, dict) else {}
+                        failed_gen = body.get("failed_generation") if body.get("code") == "tool_use_failed" else None
+                        native = (
+                            native_call_reply(response_format, [{"function": json.loads(failed_gen)}])
+                            if failed_gen
+                            else None
+                        )
+                        if native is not None:
+                            result = json.loads(native)
 
-                                    # Record metrics
-                                    duration = time.perf_counter() - start_time
-                                    metrics = get_metrics_collector()
-                                    metrics.record_llm_call(
-                                        provider=self.provider,
-                                        model=self.model,
-                                        scope=scope,
-                                        duration=duration,
-                                        input_tokens=0,
-                                        output_tokens=0,
-                                        success=True,
-                                    )
-                                    # A recovered call is a successful one: the wrapper
-                                    # will not trace it, so record the span here (#5381).
-                                    try:
-                                        from hindsight_api.tracing import _serialize_for_span, get_span_recorder
+                            # Record metrics
+                            duration = time.perf_counter() - start_time
+                            metrics = get_metrics_collector()
+                            metrics.record_llm_call(
+                                provider=self.provider,
+                                model=self.model,
+                                scope=scope,
+                                duration=duration,
+                                input_tokens=0,
+                                output_tokens=0,
+                                success=True,
+                            )
+                            # A recovered call is a successful one: the wrapper
+                            # will not trace it, so record the span here (#5381).
+                            try:
+                                from hindsight_api.tracing import _serialize_for_span, get_span_recorder
 
-                                        get_span_recorder().record_llm_call(
-                                            provider=self.provider,
-                                            model=self.model,
-                                            scope=scope,
-                                            messages=messages,
-                                            response_content=_serialize_for_span(result),
-                                            input_tokens=0,
-                                            output_tokens=0,
-                                            duration=duration,
-                                            finish_reason=None,
-                                            error=None,
-                                        )
-                                    except Exception:
-                                        logger.debug("Span recording failed", exc_info=True)
-                                    return LLMCallResult(
-                                        content=result,
-                                        usage=TokenUsage(input_tokens=0, output_tokens=0, total_tokens=0),
-                                    )
-                    except (json.JSONDecodeError, KeyError, TypeError):
-                        pass  # Failed to parse tool_use_failed, continue with normal retry
+                                get_span_recorder().record_llm_call(
+                                    provider=self.provider,
+                                    model=self.model,
+                                    scope=scope,
+                                    messages=messages,
+                                    response_content=_serialize_for_span(result),
+                                    input_tokens=0,
+                                    output_tokens=0,
+                                    duration=duration,
+                                    finish_reason=None,
+                                    error=None,
+                                )
+                            except Exception:
+                                logger.debug("Span recording failed", exc_info=True)
+                            return LLMCallResult(
+                                content=result,
+                                usage=TokenUsage(input_tokens=0, output_tokens=0, total_tokens=0),
+                            )
+                    except (json.JSONDecodeError, AttributeError, TypeError):
+                        pass  # An unreadable failed_generation: retry as for any other 400
 
                 last_exception = e
                 if attempt < max_retries:
@@ -1819,7 +1887,7 @@ class OpenAICompatibleLLM(LLMInterface):
         # Build request payload
         payload: dict[str, Any] = {
             "model": self.model,
-            "messages": messages,
+            "messages": _to_ollama_messages(messages),
             "stream": False,
             # Disable thinking by default (qwen3.5, etc.). Override via
             # extra_body, e.g. {"think": "low"} for gpt-oss models (see #3246).
@@ -1987,7 +2055,7 @@ class OpenAICompatibleLLM(LLMInterface):
                 elif skip_validation:
                     validated_result = json_data
                 else:
-                    validated_result = response_format.model_validate(json_data)
+                    validated_result = validate_reply(response_format, json_data)
 
                 # Record trace span. The native path carries every Ollama
                 # structured call and, once num_ctx is set, the free-form ones
@@ -2034,13 +2102,17 @@ class OpenAICompatibleLLM(LLMInterface):
 
             except UpstreamHTTPError as e:
                 last_exception = e
-                if attempt < max_retries:
+                # Ollama answers a request it cannot serve (prompt over the context, bad
+                # schema, unknown model) with a 4xx that resending fails the same way; each
+                # retry also re-reads the whole prompt (#7260). Only 408/429/5xx may pass.
+                retryable = e.status_code >= 500 or e.status_code in (408, 429)
+                if retryable and attempt < max_retries:
                     logger.warning(f"Ollama HTTP error (attempt {attempt + 1}/{max_retries + 1}): {e.status_code}")
                     backoff = min(initial_backoff * (2**attempt), max_backoff)
                     await asyncio.sleep(backoff)
                     continue
                 else:
-                    logger.error(f"Ollama HTTP error after {max_retries + 1} attempts: {e}")
+                    logger.error(f"Ollama HTTP error after {attempt + 1} attempts: {e}")
                     raise
 
             # Connection failures and per-phase timeouts (aiohttp raises the latter as

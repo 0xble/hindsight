@@ -9,8 +9,8 @@ import logging
 import re
 import threading
 from abc import ABC, abstractmethod
-from datetime import UTC, datetime, timedelta
-from typing import Any, cast
+from datetime import UTC, datetime, time, timedelta
+from typing import TYPE_CHECKING, Any, cast
 
 from dateparser.conf import Settings, apply_settings
 from pydantic import BaseModel, Field
@@ -20,6 +20,10 @@ from hindsight_api.engine.temporal_periods import (
     extract_period,
     is_embedded_cjk_dateparser_match,
 )
+
+# Type only: importing text2date pulls in numpy (~100 ms), so load() imports it on first use.
+if TYPE_CHECKING:
+    from text2date import Parser, ProcessParser
 
 logger = logging.getLogger(__name__)
 
@@ -272,6 +276,74 @@ class QueryAnalyzer(ABC):
             QueryAnalysis containing extracted information
         """
         pass
+
+
+class Text2DateQueryAnalyzer(QueryAnalyzer):
+    """
+    Query analyzer using text2date: a small model that reads the dates in a query, in 16 languages,
+    on numpy only (https://github.com/hindsightai/text2date, model hindsight-ai/hs-date-1).
+
+    The default. Recall takes one window, so a query naming several ranges ("May 2025 and June
+    2026") uses the first. Ranges are whole days, read on the caller's own clock date. A one-sided
+    range ("before 2020", "after May") gives no constraint, as with dateparser: the temporal arm
+    ranks by distance to the window's middle and needs both ends.
+
+    The model runs in a small child process (text2date.ProcessParser): in-process, its numpy steps
+    hold the GIL, so even from the temporal worker thread it stalled the event loop for 30-60 ms
+    with 64 recalls at once. The worker thread now only waits on a pipe. If the child cannot start,
+    the model runs in-process instead.
+
+    Performance:
+    - ~1ms per query, plus ~0.1ms for the pipe
+    - Loads a 10 MB model shipped inside the package (no download); the child takes ~0.5s to start
+    """
+
+    def __init__(self) -> None:
+        self._parser: ProcessParser | Parser | None = None
+        self._load_lock = threading.Lock()
+
+    def load(self) -> None:
+        with self._load_lock:  # the startup warm-up and the first recall can race here
+            if self._parser is not None:
+                return
+            from text2date import Parser, ProcessParser
+
+            parser = ProcessParser()
+            try:
+                parser.load()
+            except (OSError, RuntimeError) as e:
+                logger.warning(f"text2date worker process did not start ({e}); running the model in-process")
+                self._parser = Parser()
+            else:
+                self._parser = parser
+
+    def analyze(self, query: str, reference_date: datetime | None = None) -> QueryAnalysis:
+        if reference_date is None:
+            reference_date = default_reference_date()
+        self.load()
+        assert self._parser is not None
+        # text2date reads an aware datetime in UTC; "yesterday" means the caller's own yesterday.
+        ranges = self._parser.parse(query, reference_date.replace(tzinfo=None))
+        if not ranges or ranges[0].start is None or ranges[0].end is None:
+            return QueryAnalysis(temporal_constraint=None)
+        start = datetime.combine(ranges[0].start, time.min)
+        end = datetime.combine(ranges[0].end, time.max)
+        return QueryAnalysis(temporal_constraint=TemporalConstraint(start_date=start, end_date=end))
+
+
+def create_query_analyzer(name: str, languages: list[str] | None = None) -> QueryAnalyzer:
+    """The analyzer ``HINDSIGHT_API_QUERY_ANALYZER`` names: "text2date" (default) or "dateparser".
+
+    ``languages`` (``HINDSIGHT_API_QUERY_ANALYZER_LANGUAGES``) only applies to dateparser.
+    """
+    if name == "dateparser":
+        return DateparserQueryAnalyzer(languages=languages)
+    if languages:
+        logger.warning(
+            "HINDSIGHT_API_QUERY_ANALYZER_LANGUAGES only applies to HINDSIGHT_API_QUERY_ANALYZER=dateparser; "
+            f"ignored with '{name}', which reads every language it supports."
+        )
+    return Text2DateQueryAnalyzer()
 
 
 class DateparserQueryAnalyzer(QueryAnalyzer):

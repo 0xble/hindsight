@@ -150,7 +150,7 @@
       "home": "首页",
       "openNavigation": "打开导航"
     },
-    "overviewAndOperations": "查看此记忆库的概览统计和后台操作。",
+    "overview": "查看此记忆库的概览统计。",
     "operations": "操作",
     "deleteBankPrompt": "确定要删除记忆库 <bankName></bankName> 吗？",
     "deleteBankWarning": "此操作无法撤销。所有记忆、实体、文档和记忆库配置都将永久删除。",
@@ -190,14 +190,6 @@
     "observationTreeDescription": "此记忆库学到的一切，以可浏览、搜索和导出的 Markdown 文件夹呈现——与代理可以列出和用 grep 搜索的是同一批文件。每个主题文件包含其全部观察；每个文件夹的 index.md 提供概览。"
   },
   "bankProfile": {
-    "noBankSelected": "未选择记忆库",
-    "noBankSelectedDescription": "请从上方下拉菜单中选择一个记忆库以查看其配置文件。",
-    "loadingProfile": "正在加载配置文件...",
-    "dispositionProfileTitle": "倾向配置",
-    "dispositionProfileDescription": "通过 Reflect 形成观点的特质",
-    "missionTitle": "使命",
-    "missionDescription": "代理是谁以及其试图完成的目标。用于心智模型和 Reflect。",
-    "noMissionSet": "未设置使命。设置使命以推导结构化心智模型并个性化 Reflect 响应。",
     "directivesTitle": "指令",
     "directivesDescription": "Reflect 期间必须遵守的硬性规则",
     "addDirective": "添加",
@@ -205,18 +197,6 @@
     "deleteDirectiveTitle": "删除指令",
     "deleteDirectiveConfirm": "您确定要删除 {name} 吗？",
     "deleteDirectiveWarning": "此操作无法撤销。",
-    "directiveDeletedSuccess": "指令已删除",
-    "directiveDeleteFailed": "删除指令失败",
-    "errorLoadingProfile": "加载记忆库配置文件出错",
-    "dispositionUpdatedSuccess": "倾向已更新",
-    "dispositionSaveFailed": "保存倾向失败",
-    "editDispositionTitle": "编辑倾向特质",
-    "editDispositionDescription": "影响推理方式和视角的特质",
-    "missionUpdatedSuccess": "使命已更新",
-    "missionSaveFailed": "保存使命失败",
-    "editMissionTitle": "编辑使命",
-    "editMissionDescription": "影响观察、Reflect 和心智模型的创建方式",
-    "missionPlaceholder": "例如：我是工程团队的产品经理，负责协调冲刺并跟踪项目进度...",
     "directiveFormCreateTitle": "创建指令",
     "directiveFormEditTitle": "编辑指令",
     "directiveFormDescription": "指令是 Reflect 期间必须遵守的硬性规则。",
@@ -227,28 +207,6 @@
     "directiveTagsLabel": "标签",
     "directiveTagsOptional": "（可选）",
     "directiveTagsPlaceholder": "例如：project-x, team-alpha（逗号分隔）",
-    "directiveCreatedSuccess": "指令已创建",
-    "directiveCreateFailed": "创建指令失败",
-    "directiveUpdatedSuccess": "指令已更新",
-    "directiveUpdateFailed": "更新指令失败",
-    "directiveDetailRuleLabel": "规则",
-    "directiveDetailTagsLabel": "标签",
-    "directiveDetailIdLabel": "ID",
-    "directiveDetailBadge": "指令",
-    "skepticismLabel": "怀疑度",
-    "skepticismDescription": "形成观点时的怀疑程度与信任程度",
-    "skepticismLow": "信任",
-    "skepticismHigh": "怀疑",
-    "literalismLabel": "字面度",
-    "literalismDescription": "形成观点时对信息的字面解读程度",
-    "literalismLow": "灵活",
-    "literalismHigh": "字面",
-    "empathyLabel": "共情度",
-    "empathyDescription": "形成观点时对情感背景的考量程度",
-    "empathyLow": "抽离",
-    "empathyHigh": "共情",
-    "saveChanges": "保存更改",
-    "saving": "正在保存...",
     "cancel": "取消",
     "delete": "删除",
     "edit": "编辑",
@@ -779,7 +737,9 @@
       "type": "类型",
       "created": "创建时间",
       "updated": "更新时间",
-      "completed": "完成时间",
+      "started": "开始",
+      "ended": "结束",
+      "duration": "耗时",
       "progress": "进度",
       "lastHeartbeat": "最后心跳"
     },
@@ -796,7 +756,8 @@
     },
     "progressEstimateNote": "总数是整合开始时的估算值，运行期间若有新记忆加入可能会增加，属于正常现象。",
     "viewDocument": "查看文档",
-    "retryAllDone": "已重试 {done}/{total}"
+    "retryAllDone": "已重试 {done}/{total}",
+    "modelCalls": "模型调用"
   },
   "dataView": {
     "loadingMemories": "正在加载记忆...",
@@ -843,7 +804,8 @@
     "noMemoriesMatchFilter": "无记忆匹配您的筛选条件",
     "noMemoriesFound": "未找到记忆",
     "noTimelineData": "没有时间线数据",
-    "noTimelineDataDescription": "没有带 occurred_at 日期的记忆。",
+    "noTimelineDataDescription": "没有带「{basis}」日期的记忆。",
+    "timelineDateBasis": "日期基准",
     "memoriesWithoutDatesInTable": "{count} 条无日期记忆已在表格视图中显示。",
     "timelineMemoriesCount": "{count} 条记忆",
     "timelineWithoutDates": "· {count} 条记忆无日期",
@@ -953,7 +915,6 @@
     "labelEventDate": "事件日期",
     "memoryCompositionTitle": "记忆组成",
     "retainTracesTitle": "保留追踪",
-    "retainTracesSummary": "{calls, plural, other {# 次调用}} · {tokens} 个 token",
     "loadingChunks": "正在加载分块...",
     "noChunksFound": "未找到该文档的分块",
     "clickChunksTabToLoad": "点击分块标签以加载分块",
@@ -1183,7 +1144,11 @@
     "nextRefreshPaused": "刷新失败后已暂停",
     "nextRefreshRetrying": "重试中，下次尝试{time}",
     "nextRefreshRunning": "正在刷新",
-    "hidePages": "隐藏页面"
+    "hidePages": "隐藏页面",
+    "nextRefreshQueued": "排队中，{time}开始",
+    "nextRefreshQueuedSoon": "排队中，即将开始",
+    "nextRefreshRetryingSoon": "即将重试",
+    "nextRefreshRetryingNow": "正在重试"
   },
   "cronPreview": {
     "invalid": "无效的 cron 表达式",
@@ -1571,6 +1536,8 @@
   "llmRequestsView": {
     "metricCalls": "调用",
     "metricTokens": "Token",
+    "metricTime": "时间",
+    "metricFailures": "失败",
     "tokensInput": "输入",
     "tokensOutput": "输出",
     "tokensThoughts": "推理",
@@ -1641,6 +1608,9 @@
     "memoriesSource": "来源记忆 ({count}):",
     "summaryCalls": "次调用",
     "summaryTokens": "个令牌",
+    "summaryTime": "调用耗时",
+    "summaryFailures": "失败的调用",
+    "timeNote": "每次调用耗时之和。调用并行执行，因此可能超过实际经过的时间。",
     "periodLabel": "时间段",
     "showLabel": "显示",
     "linesLabel": "曲线",
@@ -1648,7 +1618,9 @@
     "splitModel": "按模型",
     "splitOperation": "按操作",
     "splitTokenType": "按令牌类型",
-    "runningTotal": "累计"
+    "runningTotal": "累计",
+    "runSummary": "{calls, plural, other {# 次调用}} · {tokens} 个 token · {duration}",
+    "backgroundOperation": "后台操作"
   },
   "observationHistory": {
     "unchanged": "未更改",
@@ -2244,7 +2216,8 @@
       },
       "stats": {
         "fetch": "获取统计数据失败",
-        "memoriesTimeseries": "获取记忆时间序列失败"
+        "memoriesTimeseries": "获取记忆时间序列失败",
+        "summary": "获取统计摘要失败"
       },
       "version": {
         "fetch": "获取版本失败"
@@ -2404,7 +2377,11 @@
     "paused": "已暂停",
     "pausedTitle": "上次刷新失败，该模型不再自动刷新——手动刷新可恢复",
     "retrying": "重试中",
-    "retryingTitle": "上次尝试失败，已排队下一次尝试——只有这次也失败才会停止自动刷新"
+    "retryingTitle": "上次尝试失败，已排队下一次尝试——只有这次也失败才会停止自动刷新",
+    "queued": "排队中",
+    "queuedTitle": "刷新已排队，将在“下次刷新”所示时间运行——没有任何失败",
+    "refreshing": "刷新中",
+    "refreshingTitle": "正在运行刷新"
   },
   "documentHistory": {
     "explainer": "每次变更对此文档的事实和观察做了什么。观察会被重建而非保留版本：变更删除的观察，这里的 ID 是唯一痕迹。历史由银行的操作重建，因此同步保留和关闭自动整合时的变更不会列出。展开一行查看 ID；将鼠标悬停在 ID 上可在其他行中找到它。",
@@ -2814,6 +2791,79 @@
     "observations": "观察",
     "filesMode": "文件",
     "constellationMode": "星图",
-    "sourcesLegend": "来源"
+    "sourcesLegend": "来源",
+    "refresh": "刷新"
+  },
+  "wrapped": {
+    "brand": "Hindsight Wrapped",
+    "bannerTitle": "用记忆回顾你的 {period}",
+    "dialogLabel": "Hindsight Wrapped",
+    "close": "关闭",
+    "previous": "上一页",
+    "next": "下一页",
+    "loading": "正在回放 {period}…",
+    "error": "无法加载这个时间段。",
+    "emptyTitle": "{period} 没有记忆",
+    "emptyBody": "等你的记忆库有了记忆再来看看。",
+    "introKicker": "Hindsight Wrapped",
+    "introBody": "这是你的记忆库记住的内容。",
+    "memoriesLead": "你的记忆库创建了",
+    "memoriesTitle": "条记忆",
+    "memoriesBody": "来自 {documents} 份文档的 {facts} 条事实和 {observations} 条观察。",
+    "memoriesBodyNoDocuments": "{facts} 条事实和 {observations} 条观察。",
+    "rhythmTitle": "你的节奏",
+    "activeDays": "活跃天数",
+    "longestStreak": "天连续",
+    "busiestDay": "最忙的一天：{day}，共 {count, number} 条记忆。",
+    "namesTitle": "你常想到的名字",
+    "personaLead": "记忆涌来的时候，你是",
+    "persona": {
+      "nightOwl": {
+        "title": "夜猫子",
+        "body": "大多数记忆出现在 {hour}:00 左右。好点子总在夜里来。"
+      },
+      "earlyBird": {
+        "title": "早起鸟",
+        "body": "大多数记忆出现在 {hour}:00 左右，在世界醒来之前。"
+      },
+      "nineToFive": {
+        "title": "上午专注型",
+        "body": "大多数记忆出现在 {hour}:00 左右。午饭前专心工作。"
+      },
+      "afternoon": {
+        "title": "午后建造者",
+        "body": "大多数记忆出现在 {hour}:00 左右。午饭后进入状态。"
+      },
+      "evening": {
+        "title": "傍晚思考者",
+        "body": "大多数记忆出现在 {hour}:00 左右，在一天放慢的时候。"
+      }
+    },
+    "agentLead": "你最常用的编程助手",
+    "agentBody": "一起创建了 {count} 条记忆。",
+    "beliefLead": "你的记忆最确信的事",
+    "beliefBody": "有 {count} 条事实支持。",
+    "firstLead": "一切的开始",
+    "documents": "文档",
+    "agentShort": "最常用助手",
+    "shareTitle": "你的卡片，可以发布了",
+    "download": "下载",
+    "postOnX": "发布到 X",
+    "postOnLinkedIn": "发布到 LinkedIn",
+    "shareMore": "更多…",
+    "postHintCopied": "卡片已复制。在帖子里按 {keys} 添加。",
+    "postHintCopiedTouch": "卡片已复制。在帖子里长按，然后选择粘贴。",
+    "postHintDownloaded": "卡片已下载，附到你的帖子里。",
+    "postHintBlocked": "浏览器拦截了新标签页。请允许此页面的弹出窗口后重试。",
+    "postText": "我在 Hindsight 的 {year} 年：{count, number} 条记忆",
+    "pill": "Wrapped {year}",
+    "cardTagline": "我的记忆年度回顾",
+    "observations": "观察",
+    "peakAt": "高峰 {hour}:00",
+    "busiestOn": "条记忆（{date}）",
+    "introBanks": "来自 {count} 个记忆库",
+    "banksLead": "你的记忆存放在",
+    "banksTitle": "个记忆库",
+    "memoriesCount": "{count} 条记忆"
   }
 }

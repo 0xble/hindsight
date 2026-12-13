@@ -42,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, TypeVar
 
+from opentelemetry import trace as otel_trace
 from pydantic import BaseModel
 
 from ..private_reads import is_private_read
@@ -330,6 +331,44 @@ def current_call_metadata() -> dict[str, Any] | None:
     return _call_metadata_ctx.get()
 
 
+# The background operation (async_operations row) whose task is running. Kept apart
+# from the per-call metadata so a nested ``set_call_metadata`` does not drop it.
+_background_operation_ctx: ContextVar[str | None] = ContextVar("hindsight_background_operation_id", default=None)
+
+
+@contextmanager
+def background_operation(operation_id: str | None) -> Iterator[None]:
+    """Stamp every traced call made inside with ``metadata.operation_id``."""
+    token = _background_operation_ctx.set(operation_id)
+    try:
+        yield
+    finally:
+        _background_operation_ctx.reset(token)
+
+
+def traced_call_metadata(ctx: LLMTraceContext | None) -> dict[str, Any]:
+    """The metadata a traced call is recorded with, the same for every recorder.
+
+    The operation run's metadata, then the per-call metadata (e.g. ``document_id``), then the
+    background operation running the call, if any, then the active OpenTelemetry trace id.
+
+    ``otel_trace_id`` joins a call to the distributed trace it ran in (an incoming
+    ``traceparent``, or the one a queued task resumed). It is written for any valid
+    span context, sampled or not, so correlation does not depend on sampling. It is
+    kept apart from the row's ``trace_id``, which groups one operation run: several
+    runs can share one distributed trace.
+    """
+    metadata = dict(ctx.metadata) if ctx else {}
+    metadata.update(_call_metadata_ctx.get() or {})
+    operation_id = _background_operation_ctx.get()
+    if operation_id:
+        metadata["operation_id"] = operation_id
+    span_context = otel_trace.get_current_span().get_span_context()
+    if span_context.is_valid:
+        metadata["otel_trace_id"] = format(span_context.trace_id, "032x")
+    return metadata
+
+
 @dataclass(frozen=True)
 class SchemaToolTurn:
     """The tool turn an in-flight ``call`` makes through a response schema.
@@ -584,10 +623,14 @@ class LLMRequestTokenSums(BaseModel):
 
 
 class LLMRequestSeriesSums(BaseModel):
-    """Calls and tokens (total + reasoning) of one model or operation within a time bucket."""
+    """Calls, tokens (total + reasoning), failed calls and time in calls of one model or operation within a time bucket."""
 
     calls: int
     tokens: int
+    # Optional so a current client can still parse a response from a server that
+    # predates them; this server always sends both.
+    errors: int | None = None
+    duration_ms: int | None = None
 
 
 class LLMRequestStatsBucket(BaseModel):
@@ -597,6 +640,10 @@ class LLMRequestStatsBucket(BaseModel):
     statuses: dict[str, int]
     total: int
     tokens: LLMRequestTokenSums
+    # Summed duration of the bucket's calls. Calls run concurrently, so this is
+    # time spent in calls and can exceed the bucket's wall-clock length.
+    # Optional for clients reading an older server; this server always sends it.
+    duration_ms: int | None = None
     # Only with ``split_by``: per model or per operation, keyed by its name.
     series: dict[str, LLMRequestSeriesSums] | None = None
 
@@ -813,11 +860,7 @@ class LLMTraceRecorder:
         ended_at = datetime.now(timezone.utc)
         started_at = ended_at - timedelta(seconds=max(0.0, duration))
 
-        # Operation-level metadata + any per-call metadata (e.g. document_id).
-        metadata = dict(ctx.metadata) if ctx else {}
-        call_metadata = current_call_metadata()
-        if call_metadata:
-            metadata.update(call_metadata)
+        metadata = traced_call_metadata(ctx)
 
         llm_info: dict[str, Any] = {}
         request_params = current_request_context()

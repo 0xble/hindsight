@@ -150,7 +150,7 @@
       "home": "Inicio",
       "openNavigation": "Abrir navegación"
     },
-    "overviewAndOperations": "Estadísticas generales y operaciones en segundo plano de este banco de memoria.",
+    "overview": "Estadísticas generales de este banco de memoria.",
     "operations": "Operaciones",
     "deleteBankPrompt": "¿Seguro que quieres eliminar el banco de memoria <bankName></bankName>?",
     "deleteBankWarning": "Esta acción no se puede deshacer. Todos los recuerdos, entidades, documentos y el perfil del banco se eliminarán permanentemente.",
@@ -190,14 +190,6 @@
     "observationTreeDescription": "Todo lo que este banco ha aprendido, como una carpeta de archivos markdown que puedes explorar, buscar y exportar: los mismos archivos que un agente puede listar y buscar con grep. Cada archivo de tema contiene todas sus observaciones; el index.md de cada carpeta ofrece un resumen."
   },
   "bankProfile": {
-    "noBankSelected": "Ningún banco seleccionado",
-    "noBankSelectedDescription": "Selecciona un banco de memoria en el menú desplegable para ver su perfil.",
-    "loadingProfile": "Cargando perfil...",
-    "dispositionProfileTitle": "Perfil de disposición",
-    "dispositionProfileDescription": "Rasgos que configuran cómo se forman las opiniones mediante Reflect",
-    "missionTitle": "Misión",
-    "missionDescription": "Quién es el agente y qué intenta lograr. Se usa para los modelos mentales y reflect.",
-    "noMissionSet": "No hay misión configurada. Establece una misión para derivar modelos mentales estructurales y personalizar las respuestas de reflect.",
     "directivesTitle": "Directivas",
     "directivesDescription": "Reglas estrictas que deben seguirse durante reflect",
     "addDirective": "Agregar",
@@ -205,18 +197,6 @@
     "deleteDirectiveTitle": "Eliminar directiva",
     "deleteDirectiveConfirm": "¿Estás seguro de que deseas eliminar {name}?",
     "deleteDirectiveWarning": "Esta acción no se puede deshacer.",
-    "directiveDeletedSuccess": "Directiva eliminada",
-    "directiveDeleteFailed": "Error al eliminar la directiva",
-    "errorLoadingProfile": "Error al cargar el perfil del banco",
-    "dispositionUpdatedSuccess": "Disposición actualizada",
-    "dispositionSaveFailed": "Error al guardar la disposición",
-    "editDispositionTitle": "Editar rasgos de disposición",
-    "editDispositionDescription": "Rasgos que configuran el razonamiento y la perspectiva",
-    "missionUpdatedSuccess": "Misión actualizada",
-    "missionSaveFailed": "Error al guardar la misión",
-    "editMissionTitle": "Editar misión",
-    "editMissionDescription": "Afecta cómo se crean las observaciones, reflect y los modelos mentales",
-    "missionPlaceholder": "Ej.: Soy PM del equipo de ingeniería. Ayudo a coordinar sprints y hacer seguimiento del progreso del proyecto...",
     "directiveFormCreateTitle": "Crear directiva",
     "directiveFormEditTitle": "Editar directiva",
     "directiveFormDescription": "Las directivas son reglas estrictas que deben seguirse durante reflect.",
@@ -227,28 +207,6 @@
     "directiveTagsLabel": "Etiquetas",
     "directiveTagsOptional": "(opcional)",
     "directiveTagsPlaceholder": "Ej.: proyecto-x, equipo-alpha (separadas por comas)",
-    "directiveCreatedSuccess": "Directiva creada",
-    "directiveCreateFailed": "Error al crear la directiva",
-    "directiveUpdatedSuccess": "Directiva actualizada",
-    "directiveUpdateFailed": "Error al actualizar la directiva",
-    "directiveDetailRuleLabel": "Regla",
-    "directiveDetailTagsLabel": "Etiquetas",
-    "directiveDetailIdLabel": "ID",
-    "directiveDetailBadge": "directiva",
-    "skepticismLabel": "Escepticismo",
-    "skepticismDescription": "Qué tan escéptico o confiado al formar opiniones",
-    "skepticismLow": "Confiado",
-    "skepticismHigh": "Escéptico",
-    "literalismLabel": "Literalismo",
-    "literalismDescription": "Qué tan literalmente interpretar la información al formar opiniones",
-    "literalismLow": "Flexible",
-    "literalismHigh": "Literal",
-    "empathyLabel": "Empatía",
-    "empathyDescription": "Cuánto considerar el contexto emocional al formar opiniones",
-    "empathyLow": "Distante",
-    "empathyHigh": "Empático",
-    "saveChanges": "Guardar cambios",
-    "saving": "Guardando...",
     "cancel": "Cancelar",
     "delete": "Eliminar",
     "edit": "Editar",
@@ -779,7 +737,9 @@
       "type": "Tipo",
       "created": "Creada",
       "updated": "Actualizada",
-      "completed": "Completada",
+      "started": "Iniciada",
+      "ended": "Finalizada",
+      "duration": "Duración",
       "progress": "Progreso",
       "lastHeartbeat": "Último latido"
     },
@@ -796,7 +756,8 @@
     },
     "progressEstimateNote": "El total se estima al iniciar la consolidación y puede aumentar si llegan nuevas memorias mientras se ejecuta — es lo esperado.",
     "viewDocument": "Ver documento",
-    "retryAllDone": "Reintentadas {done} de {total}"
+    "retryAllDone": "Reintentadas {done} de {total}",
+    "modelCalls": "Llamadas al modelo"
   },
   "dataView": {
     "loadingMemories": "Cargando memorias...",
@@ -843,7 +804,8 @@
     "noMemoriesMatchFilter": "Ninguna memoria coincide con tu filtro",
     "noMemoriesFound": "No se encontraron memorias",
     "noTimelineData": "Sin datos de línea de tiempo",
-    "noTimelineDataDescription": "Ninguna memoria tiene fechas occurred_at.",
+    "noTimelineDataDescription": "Ninguna memoria tiene fechas de «{basis}».",
+    "timelineDateBasis": "Base de fecha",
     "memoriesWithoutDatesInTable": "{count} memorias sin fechas en la vista de tabla.",
     "timelineMemoriesCount": "{count} memorias",
     "timelineWithoutDates": "· {count} sin fecha",
@@ -953,7 +915,6 @@
     "labelEventDate": "Fecha del evento",
     "memoryCompositionTitle": "Composición de memorias",
     "retainTracesTitle": "Trazas de retención",
-    "retainTracesSummary": "{calls, plural, one {# llamada} other {# llamadas}} · {tokens} tokens",
     "loadingChunks": "Cargando fragmentos...",
     "noChunksFound": "No se encontraron fragmentos para este documento",
     "clickChunksTabToLoad": "Haz clic en la pestaña Fragmentos para cargar los fragmentos",
@@ -1183,7 +1144,11 @@
     "nextRefreshPaused": "en pausa tras una actualización fallida",
     "nextRefreshRetrying": "reintentando, próximo intento {time}",
     "nextRefreshRunning": "actualizando ahora",
-    "hidePages": "Ocultar páginas"
+    "hidePages": "Ocultar páginas",
+    "nextRefreshQueued": "en cola, empieza {time}",
+    "nextRefreshQueuedSoon": "en cola, empieza en breve",
+    "nextRefreshRetryingSoon": "reintentando en breve",
+    "nextRefreshRetryingNow": "reintentando ahora"
   },
   "cronPreview": {
     "invalid": "Expresión cron no válida",
@@ -1571,6 +1536,8 @@
   "llmRequestsView": {
     "metricCalls": "Llamadas",
     "metricTokens": "Tokens",
+    "metricTime": "Tiempo",
+    "metricFailures": "Fallos",
     "tokensInput": "Entrada",
     "tokensOutput": "Salida",
     "tokensThoughts": "Razonamiento",
@@ -1641,6 +1608,9 @@
     "memoriesSource": "Memorias de origen ({count}):",
     "summaryCalls": "llamadas",
     "summaryTokens": "tokens",
+    "summaryTime": "tiempo en llamadas",
+    "summaryFailures": "llamadas fallidas",
+    "timeNote": "Suma de la duración de cada llamada. Las llamadas se ejecutan en paralelo, así que puede superar el tiempo transcurrido.",
     "periodLabel": "Periodo",
     "showLabel": "Mostrar",
     "linesLabel": "Líneas",
@@ -1648,7 +1618,9 @@
     "splitModel": "Por modelo",
     "splitOperation": "Por operación",
     "splitTokenType": "Por tipo de token",
-    "runningTotal": "Total acumulado"
+    "runningTotal": "Total acumulado",
+    "runSummary": "{calls, plural, one {# llamada} other {# llamadas}} · {tokens} tokens · {duration}",
+    "backgroundOperation": "Operación en segundo plano"
   },
   "observationHistory": {
     "unchanged": "sin cambios",
@@ -2244,7 +2216,8 @@
       },
       "stats": {
         "fetch": "No se pudieron obtener las estadísticas",
-        "memoriesTimeseries": "No se pudo obtener la serie temporal de memorias"
+        "memoriesTimeseries": "No se pudo obtener la serie temporal de memorias",
+        "summary": "No se pudo obtener el resumen de estadísticas"
       },
       "version": {
         "fetch": "No se pudo obtener la versión"
@@ -2404,7 +2377,11 @@
     "paused": "En pausa",
     "pausedTitle": "La última actualización falló, así que este modelo ya no se actualiza solo: actualízalo para reanudarlo",
     "retrying": "Reintentando",
-    "retryingTitle": "El último intento falló y hay otro en cola: las actualizaciones automáticas solo se detienen si este también falla"
+    "retryingTitle": "El último intento falló y hay otro en cola: las actualizaciones automáticas solo se detienen si este también falla",
+    "queued": "En cola",
+    "queuedTitle": "Hay una actualización en cola que se ejecutará a la hora indicada en Próxima actualización; no ha fallado nada",
+    "refreshing": "Actualizando",
+    "refreshingTitle": "Se está ejecutando una actualización"
   },
   "documentHistory": {
     "explainer": "Qué hizo cada cambio a los hechos y observaciones de este documento. Las observaciones se reconstruyen, no se versionan: cuando un cambio elimina una, su id aquí es el único rastro. Se reconstruye a partir de las operaciones del banco, así que no aparecen las retenciones síncronas ni los cambios hechos con la consolidación automática desactivada. Expande una fila para ver los ids; pasa el cursor sobre un id para encontrarlo en otras filas.",
@@ -2814,6 +2791,79 @@
     "observations": "Observaciones",
     "filesMode": "Archivos",
     "constellationMode": "Constelación",
-    "sourcesLegend": "fuentes"
+    "sourcesLegend": "fuentes",
+    "refresh": "Actualizar"
+  },
+  "wrapped": {
+    "brand": "Hindsight Wrapped",
+    "bannerTitle": "Tu {period} en recuerdos",
+    "dialogLabel": "Hindsight Wrapped",
+    "close": "Cerrar",
+    "previous": "Anterior",
+    "next": "Siguiente",
+    "loading": "Rebobinando {period}…",
+    "error": "No se pudo cargar este período.",
+    "emptyTitle": "Nada recordado en {period}",
+    "emptyBody": "Vuelve cuando tus bancos tengan recuerdos.",
+    "introKicker": "Hindsight Wrapped",
+    "introBody": "Esto es lo que recordaron tus bancos.",
+    "memoriesLead": "Tus bancos crearon",
+    "memoriesTitle": "{count, plural, one {recuerdo} other {recuerdos}}",
+    "memoriesBody": "{facts} hechos y {observations} observaciones, de {documents} documentos.",
+    "memoriesBodyNoDocuments": "{facts} hechos y {observations} observaciones.",
+    "rhythmTitle": "Tu ritmo",
+    "activeDays": "{count, plural, one {día activo} other {días activos}}",
+    "longestStreak": "días seguidos",
+    "busiestDay": "Día más activo: {day}, con {count, plural, one {# recuerdo} other {# recuerdos}}.",
+    "namesTitle": "Los nombres en tu mente",
+    "personaLead": "Cuando fluían los recuerdos, eras",
+    "persona": {
+      "nightOwl": {
+        "title": "Un búho nocturno",
+        "body": "La mayoría de los recuerdos llegaron hacia las {hour}:00. Las mejores ideas llegan de noche."
+      },
+      "earlyBird": {
+        "title": "Un madrugador",
+        "body": "La mayoría de los recuerdos llegaron hacia las {hour}:00, antes de que el mundo despertara."
+      },
+      "nineToFive": {
+        "title": "Una mente matutina",
+        "body": "La mayoría de los recuerdos llegaron hacia las {hour}:00. Trabajo profundo antes del almuerzo."
+      },
+      "afternoon": {
+        "title": "Un constructor de tarde",
+        "body": "La mayoría de los recuerdos llegaron hacia las {hour}:00. Después de comer, tomas ritmo."
+      },
+      "evening": {
+        "title": "Un pensador nocturno",
+        "body": "La mayoría de los recuerdos llegaron hacia las {hour}:00, cuando el día termina."
+      }
+    },
+    "agentLead": "Tu agente de código favorito",
+    "agentBody": "{count, plural, one {# recuerdo creado} other {# recuerdos creados}} juntos.",
+    "beliefLead": "Lo que tu memoria tiene más claro",
+    "beliefBody": "Respaldado por {count, plural, one {# hecho} other {# hechos}}.",
+    "firstLead": "Donde todo empezó",
+    "documents": "{count, plural, one {documento} other {documentos}}",
+    "agentShort": "Agente principal",
+    "shareTitle": "Tu tarjeta, lista para publicar",
+    "download": "Descargar",
+    "postOnX": "Publicar en X",
+    "postOnLinkedIn": "Publicar en LinkedIn",
+    "shareMore": "Más…",
+    "postHintCopied": "Tarjeta copiada. Pulsa {keys} en tu post para añadirla.",
+    "postHintCopiedTouch": "Tarjeta copiada. Mantén pulsado en tu post y elige Pegar.",
+    "postHintDownloaded": "Tarjeta descargada. Adjúntala a tu post.",
+    "postHintBlocked": "Tu navegador bloqueó la nueva pestaña. Permite las ventanas emergentes en esta página y vuelve a intentarlo.",
+    "postText": "Mi {year} en memoria: {count, plural, one {# recuerdo} other {# recuerdos}} con Hindsight.",
+    "pill": "Wrapped {year}",
+    "cardTagline": "Mi año en recuerdos",
+    "observations": "{count, plural, one {observación} other {observaciones}}",
+    "peakAt": "Pico a las {hour}:00",
+    "busiestOn": "{count, plural, one {recuerdo} other {recuerdos}} el {date}",
+    "introBanks": "{count, plural, one {En # banco} other {En # bancos}}",
+    "banksLead": "Tu memoria vivió en",
+    "banksTitle": "{count, plural, one {banco} other {bancos}}",
+    "memoriesCount": "{count, plural, one {# recuerdo} other {# recuerdos}}"
   }
 }

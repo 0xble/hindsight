@@ -1,5 +1,5 @@
 # A ready PR is admitted only once its exact head carries `landing/reviewed-gated`.
-# The lander posts it after an approving exact-head review and the local exact-SHA gate.
+# The review poster posts it after an approving exact-head review.
 #
 # Admission also requires the owner's branch in this public
 # fork. Mergify folds up to five queued PRs onto current main as a draft batch

@@ -1,16 +1,23 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
-import { buildSessionStartContext, runSessionStartHook } from "./session-start";
+import {
+  buildSeedBanner,
+  buildSessionStartContext,
+  buildUnreachableBanner,
+  runSessionStartHook,
+} from "./session-start";
 import { startCodebaseSurvey, SURVEY_MAX_ATTEMPTS } from "./survey";
 import { releaseLease, SURVEY_SPEC_ENV } from "./survey-lease";
 import { resolveConfig } from "./config";
 import { repoNameOf } from "./git";
+import { bankProjectName } from "./bank";
 import { HOOK_HARNESSES } from "../harness/hook-lifecycle";
 import type { RawConfig } from "./config";
+import { readSessionCache, sessionCacheFile, writeSessionCache } from "./session-cache";
 
 /** The SessionStart event `runSessionStartHook` reads from fd 0; every other read stays real. */
 let stdin = "";
@@ -30,7 +37,9 @@ vi.mock("./config", async (importOriginal) => {
   return {
     ...actual,
     loadConfig: (...a: Parameters<typeof actual.loadConfig>) =>
-      rawConfig ? actual.resolveConfig(rawConfig) : actual.loadConfig(...a),
+      rawConfig
+        ? actual.resolveConfig({ apiToken: "test-key", ...rawConfig })
+        : actual.loadConfig(...a),
   };
 });
 
@@ -100,6 +109,43 @@ describe("buildSessionStartContext", () => {
       headSha: () => null,
     });
     expect(configure).not.toHaveBeenCalled();
+  });
+
+  it("a directory with no git history gets its pages at session start (#5982)", async () => {
+    const seedPages = vi.fn(async () => {});
+    const client = {
+      listDocumentIds: async () => new Set<string>(),
+      listPages: listPagesOk,
+      configureBankSettings: vi.fn(async () => {}),
+      seedPages,
+    };
+    const base = { cwd: "/scratch", bankId: "bank-1", client, detectLegacyPlugin: () => undefined };
+
+    await buildSessionStartContext({ ...base, cfg: resolveConfig(), hasGit: () => false });
+    expect(client.configureBankSettings).toHaveBeenCalledTimes(1);
+    expect(seedPages).toHaveBeenCalledTimes(1);
+
+    // autoSeed: false opts out of seeding, pages included.
+    seedPages.mockClear();
+    await buildSessionStartContext({ ...base, cfg: resolveConfig({ autoSeed: false }) });
+    expect(seedPages).not.toHaveBeenCalled();
+
+    // Settings that failed (slow or unreachable server) skip the pages: no second timeout.
+    seedPages.mockClear();
+    client.configureBankSettings.mockRejectedValueOnce(new Error("timeout"));
+    await buildSessionStartContext({ ...base, cfg: resolveConfig(), hasGit: () => false });
+    expect(seedPages).not.toHaveBeenCalled();
+
+    // In a git repo the deepen engine seeds them, so session start does not.
+    seedPages.mockClear();
+    await buildSessionStartContext({
+      ...base,
+      cfg: resolveConfig({ codebaseSurvey: false }),
+      hasGit: () => true,
+      startSeed: vi.fn(),
+      headSha: () => null,
+    });
+    expect(seedPages).not.toHaveBeenCalled();
   });
 
   it("cold git repo + autoSeed on -> seeds + surveys, note in systemMessage (user-visible) + roster in additionalContext (model)", async () => {
@@ -546,6 +592,56 @@ describe("runSessionStartHook anti-recursion guard", () => {
   });
 });
 
+/** A compaction is a new session start (#6527): the session's once-per-session cache is dropped so
+ *  the next prompt delivers memory again. */
+describe("runSessionStartHook after a compaction", () => {
+  const seed = (harness: string, sessionId: string) => {
+    const file = sessionCacheFile(harness, sessionId);
+    writeSessionCache(file, { turns: 3, reflectAnswer: "already shown" });
+    return file;
+  };
+  afterEach(() => {
+    rawConfig = undefined;
+  });
+
+  it("SessionStart source 'compact' resets the session and still runs the session start", async () => {
+    const sessionId = `compact-${Date.now()}`;
+    const file = seed("claude-code", sessionId);
+    rawConfig = { disabled: true }; // the reset must not depend on anything past it
+    stdin = JSON.stringify({ session_id: sessionId, cwd: tmpdir(), source: "compact" });
+    await runSessionStartHook(HOOK_HARNESSES["claude-code"].sessionStart, vi.fn());
+    expect(existsSync(file)).toBe(false);
+  });
+
+  it("a fresh start or a resume keeps the session", async () => {
+    const sessionId = `resume-${Date.now()}`;
+    const file = seed("claude-code", sessionId);
+    rawConfig = { disabled: true };
+    stdin = JSON.stringify({ session_id: sessionId, cwd: tmpdir(), source: "resume" });
+    await runSessionStartHook(HOOK_HARNESSES["claude-code"].sessionStart, vi.fn());
+    expect(readSessionCache(file).reflectAnswer).toBe("already shown");
+  });
+
+  it.each([
+    ["kimi-code", "PostCompact", "session_id"],
+    ["cursor-cli", "preCompact", "conversation_id"],
+  ] as const)("%s's %s resets the session and does nothing else", async (harness, event, idKey) => {
+    const sessionId = `${harness}-${Date.now()}`;
+    const file = seed(harness, sessionId);
+    stdin = JSON.stringify({ hook_event_name: event, [idKey]: sessionId, trigger: "auto" });
+    const makeClient = vi.fn();
+    const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await runSessionStartHook(HOOK_HARNESSES[harness].sessionStart, makeClient);
+      expect(write).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+    }
+    expect(existsSync(file)).toBe(false);
+    expect(makeClient).not.toHaveBeenCalled();
+  });
+});
+
 /** A host's per-repo MCP registration (TraeCode's) runs only once memory is live for the repo, and
  *  its hint reaches the user through the session banner. */
 describe("runSessionStartHook host MCP registration", () => {
@@ -584,6 +680,77 @@ describe("runSessionStartHook host MCP registration", () => {
   it("does not register for a repo that is not opted in", async () => {
     const { ensureMcpRegistration } = await run({ optInOnly: true });
     expect(ensureMcpRegistration).not.toHaveBeenCalled();
+  });
+});
+
+describe("runSessionStartHook client", () => {
+  // Session start seeds the pages itself when deepen does not run, so the scope sentence it
+  // writes must be the bank's own (#6526).
+  it("hands the bank's pageScope to the client it seeds pages with", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "hs-ss-scope-"));
+    rawConfig = { autoSeed: false, autoUpdate: false, pageScope: "" };
+    stdin = JSON.stringify({ cwd: dir, session_id: "sess-scope" });
+    const makeClient = vi.fn(() => ({ listPages: listPagesOk }) as never);
+    const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+    try {
+      await runSessionStartHook(HOOK_HARNESSES["claude-code"].sessionStart, makeClient);
+    } finally {
+      write.mockRestore();
+      rawConfig = undefined;
+      rmSync(dir, { recursive: true, force: true });
+    }
+    expect(makeClient).toHaveBeenCalledWith(expect.objectContaining({ pageScope: "" }));
+  });
+
+  // Session start seeds the pages when deepen does not run, deepen when it does. Both write each
+  // page's scope sentence from `project`; when session start passed none, the two rewrote every
+  // page back and forth, and each rewrite re-queued a refresh of every page (#7051).
+  describe("scopes the pages to the same project deepen does (#7051)", () => {
+    let root: string;
+    beforeEach(() => {
+      root = mkdtempSync(join(tmpdir(), "hs-ss-project-"));
+    });
+    afterEach(() => {
+      rawConfig = undefined;
+      rmSync(root, { recursive: true, force: true });
+    });
+    const projectFor = async (cwd: string, cfg: RawConfig = {}) => {
+      rawConfig = { autoSeed: false, autoUpdate: false, ...cfg };
+      stdin = JSON.stringify({ cwd, session_id: `sess-${Date.now()}-${Math.random()}` });
+      const makeClient = vi.fn((_o: { project?: string }) => ({ listPages: listPagesOk }) as never);
+      const write = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+      try {
+        await runSessionStartHook(HOOK_HARNESSES["claude-code"].sessionStart, makeClient);
+      } finally {
+        write.mockRestore();
+      }
+      expect(makeClient).toHaveBeenCalledOnce();
+      return makeClient.mock.calls[0][0].project;
+    };
+
+    it("a git repository: the repository's name, as deepen.ts computes it", async () => {
+      const repo = join(root, "my-repo");
+      execFileSync("git", ["init", "-q", repo]);
+      expect(await projectFor(repo)).toBe("my-repo");
+      expect(await projectFor(repo)).toBe(bankProjectName(resolveConfig({}), repo));
+    });
+
+    it("a folder with no git history: its own name, as deepen.ts computes it", async () => {
+      const dir = join(root, "plain-folder");
+      execFileSync("mkdir", ["-p", dir]);
+      expect(await projectFor(dir)).toBe("plain-folder");
+      expect(await projectFor(dir)).toBe(bankProjectName(resolveConfig({}), dir));
+    });
+
+    // Several repositories may share these banks, so none of them may claim to name it (#4490).
+    it("a bank reached through mapPathToBank or a banks.<id>.bank rename: no project", async () => {
+      const repo = join(root, "mapped");
+      execFileSync("git", ["init", "-q", repo]);
+      expect(await projectFor(repo, { mapPathToBank: { [repo]: "team" } })).toBeUndefined();
+      expect(
+        await projectFor(repo, { banks: { "coding-agent::mapped": { bank: "team" } } })
+      ).toBeUndefined();
+    });
   });
 });
 
@@ -789,7 +956,7 @@ describe("buildSessionStartContext — crashed-survey retry (baseline without fi
     const out = await buildSessionStartContext({
       cwd: "/tmp/x",
       bankId: "bank-1",
-      cfg: resolveConfig({ surveyRefreshCommits: 50 }),
+      cfg: resolveConfig({ surveyRefreshCommits: 50, apiToken: "test-key" }),
       client,
       hasGit: () => true,
       startSeed: vi.fn(),
@@ -807,6 +974,7 @@ describe("buildSessionStartContext — survey attempt limit (#5623)", () => {
   // this hook makes — so the count must hold with every retain failing.
   it("stops surveying a commit after SURVEY_MAX_ATTEMPTS launches, with every retain failing", async () => {
     const leaseDir = mkdtempSync(join(tmpdir(), "hindsight-attempts-"));
+    rawConfig = {}; // the survey re-resolves config; keep it off this machine's real file
     try {
       const spawn = vi.fn().mockImplementation(() => {
         const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
@@ -829,7 +997,7 @@ describe("buildSessionStartContext — survey attempt limit (#5623)", () => {
         buildSessionStartContext({
           cwd: "/tmp/x",
           bankId: "bank-1",
-          cfg: resolveConfig({ surveyRefreshCommits: 50 }),
+          cfg: resolveConfig({ surveyRefreshCommits: 50, apiToken: "test-key" }),
           client: {
             listDocumentIds: async (tag: string) =>
               tag === "source:survey-baseline"
@@ -849,6 +1017,7 @@ describe("buildSessionStartContext — survey attempt limit (#5623)", () => {
       for (let i = 0; i < SURVEY_MAX_ATTEMPTS + 2; i++) await session();
       expect(spawn).toHaveBeenCalledTimes(SURVEY_MAX_ATTEMPTS);
     } finally {
+      rawConfig = undefined;
       rmSync(leaseDir, { recursive: true, force: true });
     }
   });
@@ -882,4 +1051,88 @@ describe("survey launch admission", () => {
       expect(retain).not.toHaveBeenCalled();
     }
   );
+});
+
+describe("buildSeedBanner color (#6502)", () => {
+  it("is plain text unless the host paints color", () => {
+    expect(buildSeedBanner("b", false)).toMatch(/^Hindsight is tracking/);
+    expect(buildSeedBanner("b", false, undefined, true)).toContain("\x1b[38;2;");
+  });
+});
+
+// #6553: a dead host cost ~10s per call, 21s for one session start, then said all was well.
+describe("buildSessionStartContext — server not answering", () => {
+  const fetchFailed = (code: string) =>
+    Object.assign(new TypeError("fetch failed"), { cause: { code } });
+
+  it.each([
+    ["a connect timeout", fetchFailed("UND_ERR_CONNECT_TIMEOUT")],
+    ["a refused connection", fetchFailed("ECONNREFUSED")],
+    ["our own deadline", new DOMException("aborted due to timeout", "TimeoutError")],
+  ])("after %s: one call, no others, and a banner that says so", async (_label, error) => {
+    const listDocumentIds = vi.fn(async () => {
+      throw error;
+    });
+    const client = {
+      listDocumentIds,
+      listPages: vi.fn(listPagesOk),
+      configureBankSettings: vi.fn(async () => {}),
+      seedPages: vi.fn(async () => {}),
+    };
+    const cfg = resolveConfig({
+      apiUrl: "http://user:pw@10.255.255.1:9077/x",
+      injectTimeoutMs: 1234,
+    });
+    const out = await buildSessionStartContext({
+      cwd: "/repo/dir",
+      bankId: "bank-1",
+      cfg,
+      client,
+      hasGit: () => true,
+      startSeed: vi.fn(),
+      detectLegacyPlugin: () => undefined,
+    });
+    expect(listDocumentIds).toHaveBeenCalledWith("source:git", "all_strict", 1234);
+    expect(client.configureBankSettings).not.toHaveBeenCalled();
+    expect(client.listPages).not.toHaveBeenCalled();
+    expect(out.systemMessage).toBe(buildUnreachableBanner("bank-1", cfg.apiUrl));
+    expect(out.systemMessage).toContain("can't reach 10.255.255.1:9077");
+    expect(out.systemMessage).not.toContain("pw");
+  });
+
+  it("an error ANSWER is not 'can't reach': the rest still runs", async () => {
+    const client = {
+      listDocumentIds: async (): Promise<Set<string>> => {
+        throw new Error("GET http://h/documents -> 500 boom");
+      },
+      listPages: vi.fn(listPagesOk),
+    };
+    const out = await buildSessionStartContext({
+      cwd: "/repo/dir",
+      bankId: "bank-1",
+      cfg: resolveConfig({ injectTimeoutMs: 1234 }),
+      client,
+      hasGit: () => true,
+      detectLegacyPlugin: () => undefined,
+    });
+    expect(client.listPages).toHaveBeenCalledWith({ timeoutMs: 1234 });
+    expect(out.systemMessage).toMatch(/^Hindsight is tracking/);
+  });
+
+  it("a page list with no answer also switches the banner (no git probe ran)", async () => {
+    const client = {
+      listDocumentIds: async () => new Set<string>(),
+      listPages: async () => {
+        throw fetchFailed("EHOSTUNREACH");
+      },
+    };
+    const out = await buildSessionStartContext({
+      cwd: "/repo/dir",
+      bankId: "bank-1",
+      cfg: resolveConfig({ autoSeed: false }),
+      client,
+      detectLegacyPlugin: () => undefined,
+    });
+    expect(out.systemMessage).toContain("can't reach");
+  });
 });
