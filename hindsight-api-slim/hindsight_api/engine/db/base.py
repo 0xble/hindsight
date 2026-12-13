@@ -18,6 +18,7 @@ from typing import TYPE_CHECKING, Any
 from .result import ResultRow
 
 FlushFn = Callable[["DatabaseConnection", list[Any]], Awaitable[None]]
+CountsFlushFn = Callable[["DatabaseConnection", dict[Any, int]], Awaitable[None]]
 
 
 @dataclass
@@ -26,6 +27,14 @@ class _HeldWrite:
 
     flush: FlushFn
     ids: set[Any] = field(default_factory=set)
+
+
+@dataclass
+class _HeldCounts:
+    """A deferred write whose payload is a per-id count, merged by summing."""
+
+    flush: CountsFlushFn
+    counts: dict[Any, int] = field(default_factory=dict)
 
 
 if TYPE_CHECKING:
@@ -42,6 +51,7 @@ class DatabaseConnection(ABC):
     def __init__(self) -> None:
         # Keyed by the caller's key: one held write per key, flushed at commit.
         self._before_commit: dict[str, _HeldWrite] = {}
+        self._before_commit_counts: dict[str, _HeldCounts] = {}
 
     @property
     def backend_type(self) -> str:
@@ -139,13 +149,42 @@ class DatabaseConnection(ABC):
             return
         self._before_commit.setdefault(key, _HeldWrite(flush)).ids.update(ids)
 
+    async def add_before_commit_counts(
+        self,
+        key: str,
+        deltas: dict[Any, int],
+        flush: CountsFlushFn,
+    ) -> None:
+        """``add_before_commit`` for writes carrying a count per id, not just ids.
+
+        Calls with the same ``key`` merge by SUMMING the counts per id, so a
+        decrement split across several statements in one transaction is applied
+        once with the total. Flush order is shared with :meth:`add_before_commit`
+        (one sorted key order across both), which is what keeps two deferred
+        writes that lock different tables from cycling against each other.
+        """
+        if not self._commit_is_ahead():
+            await flush(self, deltas)
+            return
+        held = self._before_commit_counts.setdefault(key, _HeldCounts(flush))
+        for entity_id, n in deltas.items():
+            held.counts[entity_id] = held.counts.get(entity_id, 0) + n
+
+    def _clear_before_commit(self) -> None:
+        self._before_commit.clear()
+        self._before_commit_counts.clear()
+
     async def _run_before_commit(self) -> None:
         try:
-            for key in sorted(self._before_commit):
-                held = self._before_commit[key]
-                await held.flush(self, sorted(held.ids))
+            for key in sorted(set(self._before_commit) | set(self._before_commit_counts)):
+                if key in self._before_commit:
+                    held = self._before_commit[key]
+                    await held.flush(self, sorted(held.ids))
+                if key in self._before_commit_counts:
+                    held_counts = self._before_commit_counts[key]
+                    await held_counts.flush(self, held_counts.counts)
         finally:
-            self._before_commit.clear()
+            self._clear_before_commit()
 
     @abstractmethod
     async def execute(self, query: str, *args: Any, timeout: float | None = None) -> str:

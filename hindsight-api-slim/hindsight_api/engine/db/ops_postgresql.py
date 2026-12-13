@@ -6,6 +6,7 @@ efficient batch operations.
 
 import asyncio
 from datetime import datetime
+from typing import Any
 
 import asyncpg
 
@@ -697,71 +698,58 @@ class PostgreSQLOps(DataAccessOps):
         )
         if not doomed:
             return 0
-        entity_ids = [row["entity_id"] for row in doomed]
+        # Read postings before deletion, but wait until relabel and observation
+        # writes have finished before locking queue rows. Otherwise a second
+        # retain can hold a needed memory row while waiting on this queue.
+        deltas = {row["entity_id"]: int(row["n"]) for row in doomed}
 
-        # The ascending order is load-bearing, not cosmetic: it makes the INSERT
-        # take the (bank_id, entity_id) row locks ascending, the same order
-        # claim_entity_maintenance_batch takes them, so a mutation enqueueing an
-        # overlapping candidate set cannot cycle against a worker draining it.
-        # (Same protocol as enqueue_graph_maintenance.)
-        #
-        # DO UPDATE (not DO NOTHING) on a duplicate — #3034. The SET is a
-        # deliberate no-op preserving enqueued_at; its only purpose is to lock
-        # the conflicting row. DO NOTHING does not lock it, so a delete
-        # re-enqueueing an already-queued entity could not block a worker from
-        # claiming that row and evaluating the entity's pre-delete state — it
-        # would find the entity still referenced, keep it, and the re-enqueue
-        # signal would be lost, stranding the orphan until some later delete
-        # happened to name it again.
-        await conn.execute(
-            f"""
-            INSERT INTO {queue_table} (bank_id, entity_id)
-            SELECT $1, v FROM unnest($2::uuid[]) AS t(v)
-            ON CONFLICT (bank_id, entity_id)
-                DO UPDATE SET enqueued_at = {queue_table}.enqueued_at
-            """,
-            bank_id,
-            entity_ids,
-        )
+        async def _flush(c: DatabaseConnection, counts: dict[Any, int]) -> None:
+            # Ascending entity id in both statements: the same order
+            # claim_entity_maintenance_batch and prune_orphan_entities take.
+            ordered = sorted(counts.items(), key=lambda item: str(item[0]))
+            entity_ids = [entity_id for entity_id, _ in ordered]
+            # DO UPDATE, not DO NOTHING (#3034): the no-op SET's only job is to
+            # lock the conflicting queue row so a re-enqueue serialises against
+            # a worker's claim instead of being silently dropped.
+            await c.execute(
+                f"""
+                INSERT INTO {queue_table} (bank_id, entity_id)
+                SELECT $1, v FROM unnest($2::uuid[]) AS t(v)
+                ON CONFLICT (bank_id, entity_id)
+                    DO UPDATE SET enqueued_at = {queue_table}.enqueued_at
+                """,
+                bank_id,
+                entity_ids,
+            )
+            # FOR NO KEY UPDATE (#6656): only mention_count changes, so retain's
+            # entity_cooccurrences FK key-share locks must not block it.
+            await c.execute(
+                f"""
+                UPDATE {entities_table} e
+                SET mention_count = GREATEST(e.mention_count - v.n, 0)
+                FROM (
+                    SELECT l.id, d.n
+                    FROM {entities_table} l
+                    JOIN unnest($2::uuid[], $3::bigint[]) AS d(id, n) ON d.id = l.id
+                    WHERE l.bank_id = $1
+                    ORDER BY l.id
+                    FOR NO KEY UPDATE OF l
+                ) v
+                WHERE e.id = v.id
+                """,
+                bank_id,
+                entity_ids,
+                [n for _, n in ordered],
+            )
 
-        # Every queue row is now locked, so this transaction holds each
-        # entity's queue row before its `entities` row — the order the drain
-        # takes them in, so a delete and a worker draining the queue cannot
-        # deadlock. The entity locks themselves are taken ascending, the order
-        # restore_entity_postings and prune_orphan_entities use.
-        #
-        # FOR NO KEY UPDATE, not FOR UPDATE (#6656): only mention_count changes.
-        # Retain's co-occurrence flush key-share locks these rows through the
-        # entity_cooccurrences foreign keys, in pair order rather than ascending.
-        # FOR UPDATE waited on those key-share locks, so a release and a flush
-        # sharing two entities deadlocked. NO KEY UPDATE does not wait on them,
-        # and still excludes the orphan prune's FOR UPDATE and other releases.
-        #
-        # The bank_id filter is not redundant even though a posting cannot name
-        # another bank's entity: mention_count is denormalised state, and
-        # scoping the write is what keeps that true if the invariant slips.
-        result = await conn.execute(
-            f"""
-            UPDATE {entities_table} e
-            SET mention_count = GREATEST(e.mention_count - v.n, 0)
-            FROM (
-                SELECT l.id, d.n
-                FROM {entities_table} l
-                JOIN unnest($2::uuid[], $3::bigint[]) AS d(id, n) ON d.id = l.id
-                WHERE l.bank_id = $1
-                ORDER BY l.id
-                FOR NO KEY UPDATE OF l
-            ) v
-            WHERE e.id = v.id
-            """,
-            bank_id,
-            entity_ids,
-            [row["n"] for row in doomed],
-        )
-        # asyncpg returns "UPDATE N". Every posting names an existing entity in
-        # this bank (FK, and postings are intra-bank by construction), so the
-        # rows updated are the rows enqueued.
-        return int(result.split()[-1]) if isinstance(result, str) and result.startswith("UPDATE") else 0
+        if isinstance(conn, DatabaseConnection):
+            await conn.add_before_commit_counts(f"entity_maintenance:{queue_table}:{bank_id}", deltas, _flush)
+        else:  # Bare pool connections have no commit hook.
+            await _flush(conn, deltas)
+        # The deferred write has not run yet, so report the candidate count the
+        # flush will enqueue (what the Oracle side already returned) rather than
+        # an UPDATE tag that does not exist yet.
+        return len(deltas)
 
     async def restore_entity_postings(
         self,

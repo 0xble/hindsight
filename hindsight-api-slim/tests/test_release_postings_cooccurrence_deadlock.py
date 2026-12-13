@@ -145,6 +145,8 @@ async def test_release_still_excludes_an_entity_prune(pg0_db_url):
                     bank,
                     [unit],
                 )
+                # Observe the lock between the deferred write and COMMIT.
+                await conn._run_before_commit()
                 prune = asyncio.create_task(other.fetch("SELECT id FROM entities WHERE id = $1 FOR UPDATE", LOW))
                 for _ in range(200):
                     if await setup.fetchval(_WAITING, other_pid):
@@ -153,6 +155,41 @@ async def test_release_still_excludes_an_entity_prune(pg0_db_url):
                 assert await setup.fetchval(_WAITING, other_pid)
                 assert not prune.done()
             await asyncio.wait_for(prune, 5)
+        finally:
+            await other.close()
+            await backend.shutdown()
+
+
+async def test_prune_committing_before_the_release_flush_does_not_break_it(pg0_db_url):
+    """An orphan prune may now win the race the entity lock used to fence (#6656).
+
+    The release's queue upsert and mention_count debit run at commit, so they no
+    longer hold the entity row for the whole transaction. A prune that deletes
+    the entity before that commit must leave the flush harmless: no error, no
+    resurrected entity, and at most a queue row the drain re-checks and drops.
+    """
+    async with _memory_naming_two_entities(pg0_db_url) as (bank, unit, setup):
+        backend = PostgreSQLBackend()
+        await backend.initialize(pg0_db_url, min_size=1, max_size=1, command_timeout=15)
+        other = await asyncpg.connect(pg0_db_url)
+        try:
+            async with backend.acquire() as conn, conn.transaction():
+                await backend.ops.release_entity_postings(
+                    conn,
+                    "entity_maintenance_queue",
+                    "entities",
+                    "unit_entities",
+                    "memory_units",
+                    bank,
+                    [unit],
+                )
+                # The prune no longer waits on the release's entity row.
+                await other.fetch("SELECT id FROM entities WHERE id = $1 FOR UPDATE", LOW)
+                await other.execute("DELETE FROM unit_entities WHERE entity_id = $1", LOW)
+                await other.execute("DELETE FROM entities WHERE id = $1", LOW)
+            # Committing the release after the prune must not raise or recreate LOW.
+            assert await setup.fetchval("SELECT COUNT(*) FROM entities WHERE id = $1", LOW) == 0
+            assert await setup.fetchval("SELECT mention_count FROM entities WHERE id = $1", HIGH) == 0
         finally:
             await other.close()
             await backend.shutdown()

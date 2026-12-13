@@ -12,6 +12,7 @@ import importlib
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
@@ -111,14 +112,24 @@ class PostgresConnection(DatabaseConnection):
     @asynccontextmanager
     async def transaction(self) -> AsyncIterator["PostgresConnection"]:
         outermost = not self._conn.is_in_transaction()
+        # A rolled-back savepoint must not debit mentions at outer commit.
+        saved = None
+        if not outermost:
+            saved = {
+                key: replace(write, counts=write.counts.copy()) for key, write in self._before_commit_counts.items()
+            }
         try:
             async with self._conn.transaction():
                 yield self
                 if outermost:
                     await self._run_before_commit()
+        except BaseException:
+            if saved is not None:
+                self._before_commit_counts = saved
+            raise
         finally:
             if outermost:
-                self._before_commit.clear()
+                self._clear_before_commit()
 
     async def execute(self, query: str, *args: Any, timeout: float | None = None) -> str:
         # asyncpg's stubs declare `timeout: float`; None is its documented "no timeout", and
