@@ -342,10 +342,10 @@ existing failure-history writer. Keep persistence assertions for both
 `refresh_skipped` and `outcome`, with previous content and refresh watermarks
 preserved. No public schema changes are needed for these adaptations.
 
-From `hindsight-api-slim`, qualify through the existing heavy-work admission:
+From `hindsight-api-slim`, run:
 
 ```bash
-heavy-slot --label hindsight-v110-decisions -- uv run --frozen --extra all pytest -n 1 tests/test_mental_model_delta_gate.py tests/test_reflect_decision_orchestrated.py tests/test_refresh_outcome_metadata.py tests/test_llm_request_extension.py
+uv run --frozen --extra all pytest -n 1 tests/test_mental_model_delta_gate.py tests/test_reflect_decision_orchestrated.py tests/test_refresh_outcome_metadata.py tests/test_llm_request_extension.py
 ```
 
 The single xdist worker owns a uniquely named disposable pg0 instance, selects
