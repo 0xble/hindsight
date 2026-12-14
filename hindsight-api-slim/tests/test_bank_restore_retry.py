@@ -145,17 +145,32 @@ async def test_retry_cleanup_leaves_replacement_files_after_the_delete_commit(me
         crashed = await _crash_a_restore(memory, monkeypatch, request_context, src, dst)
         await memory._file_storage.store(file_data=b"partial", key=old_key)
         real_drop = bank_utils.drop_bank_vector_indexes
+        real_pool_getter = memory._file_storage._pool_getter
+        delete_bank = memory.delete_bank
+
+        def reject_second_file_connection():
+            raise AssertionError("Restore cleanup must use its active transaction for file rows")
 
         async def create_replacement_after_commit(*args, **kwargs):
-            monkeypatch.setattr(bank_utils, "drop_bank_vector_indexes", real_drop)
+            patch.setattr(bank_utils, "drop_bank_vector_indexes", real_drop)
+            memory._file_storage._pool_getter = real_pool_getter
             await memory.retain_async(
                 bank_id=dst, content="Dave lives in Rome.", document_id="dave", request_context=request_context
             )
             await memory._file_storage.store(file_data=b"replacement", key=new_key)
             return await real_drop(*args, **kwargs)
 
-        monkeypatch.setattr(bank_utils, "drop_bank_vector_indexes", create_replacement_after_commit)
-        await memory.execute_task({**crashed.task, "_retry_count": 1})
+        async def delete_without_nested_acquire(*args, **kwargs):
+            if kwargs.get("_expected_internal_id") is None:
+                return await delete_bank(*args, **kwargs)
+            with monkeypatch.context() as patch:
+                patch.setattr(memory._file_storage, "_pool_getter", reject_second_file_connection)
+                return await delete_bank(*args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(bank_utils, "drop_bank_vector_indexes", create_replacement_after_commit)
+            patch.setattr(memory, "delete_bank", delete_without_nested_acquire)
+            await memory.execute_task({**crashed.task, "_retry_count": 1})
         assert await _documents(memory, dst, request_context) == ["dave"]
         assert bytes(await memory._file_storage.retrieve(new_key)) == b"replacement"
         with pytest.raises(FileNotFoundError):

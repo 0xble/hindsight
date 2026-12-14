@@ -1983,6 +1983,7 @@ _MISSING_FROM_INDEX = object()
 
 from .db_utils import acquire_with_retry, retry_with_backoff, use_or_acquire
 from .storage import bank_storage_prefix
+from .storage.postgresql import PostgreSQLFileStorage
 
 
 def _truncate_query_to_token_limit(query: str, max_query_tokens: int, log_prefix: str = "") -> str:
@@ -11889,7 +11890,13 @@ class MemoryEngine(MemoryEngineInterface):
                             # them to names (observations inherit their sources') against
                             # its own entity registry.
                             fact_entity_map = await get_memories().entity_map_for_units(
-                                conn=entity_conn, fq_table=fq_table, bank_id=request.bank_id, unit_ids=unit_ids
+                                conn=entity_conn,
+                                fq_table=fq_table,
+                                bank_id=request.bank_id,
+                                unit_ids=unit_ids,
+                                tags=request.tags,
+                                tags_match=request.tags_match,
+                                tag_groups=request.tag_groups,
                             )
 
             # Convert results to MemoryFact objects
@@ -13169,7 +13176,13 @@ class MemoryEngine(MemoryEngineInterface):
                                 # under that fence, not from the post-commit cleanup.
                                 if _del_store.store_owned_for(bank_id):
                                     await _del_store.drop_bank_storage(bank_id)
-                                await self._delete_files_quietly(legacy_files, prefixes=[bank_storage_prefix(bank_id)])
+                                prefix = bank_storage_prefix(bank_id)
+                                if isinstance(self._file_storage, PostgreSQLFileStorage):
+                                    await self._file_storage.delete_prefix_in_transaction(
+                                        conn, prefix, legacy_keys=legacy_files
+                                    )
+                                else:
+                                    await self._delete_files_quietly(legacy_files, prefixes=[prefix])
 
                 except Exception as e:
                     from .curation_batch import CurationBatchConflict
@@ -18050,6 +18063,9 @@ class MemoryEngine(MemoryEngineInterface):
                                 fq_table=fq_table,
                                 bank_id=bank_id,
                                 unit_ids=unit_ids[start : start + _OBSERVATION_TREE_ENTITY_PAGE],
+                                tags=tags,
+                                tags_match=tags_match,
+                                tag_groups=tag_groups,
                             )
                         )
             tz = bank_timezone(await self._config_resolver.resolve_full_config(bank_id, request_context))
@@ -24003,6 +24019,8 @@ class MemoryEngine(MemoryEngineInterface):
 
                 # For parent operations, include child operations list
                 if is_parent:
+                    updated_at = row["updated_at"]
+                    completed_at = row["completed_at"]
                     # Query child operations
                     child_rows = await conn.fetch(
                         f"""
@@ -24057,12 +24075,21 @@ class MemoryEngine(MemoryEngineInterface):
                             f"""
                             UPDATE {fq_table("async_operations")}
                             SET status = $2, updated_at = NOW(), completed_at = NOW()
-                            WHERE operation_id = $1
+                            WHERE operation_id = $1 AND status = 'pending'
                             """,
                             op_uuid,
                             correct_status,
                         )
-                        api_status = correct_status
+                        repaired = await conn.fetchrow(
+                            f"SELECT status, updated_at, completed_at FROM {fq_table('async_operations')} "
+                            "WHERE operation_id = $1 AND bank_id = $2",
+                            op_uuid,
+                            bank_id,
+                        )
+                        if repaired is not None:
+                            api_status = repaired["status"]
+                            updated_at = repaired["updated_at"]
+                            completed_at = repaired["completed_at"]
 
                     return {
                         "operation_id": operation_id,
@@ -24073,9 +24100,9 @@ class MemoryEngine(MemoryEngineInterface):
                         "task_type": row["operation_type"],
                         "mental_model_id": result_metadata.get("mental_model_id"),
                         "created_at": row["created_at"].isoformat() if row["created_at"] else None,
-                        "updated_at": row["updated_at"].isoformat() if row["updated_at"] else None,
+                        "updated_at": updated_at.isoformat() if updated_at else None,
                         "started_at": started_at.isoformat() if started_at else None,
-                        "completed_at": row["completed_at"].isoformat() if row["completed_at"] else None,
+                        "completed_at": completed_at.isoformat() if completed_at else None,
                         "error_message": row["error_message"],
                         "retry_count": row["retry_count"] or 0,
                         "next_retry_at": row["next_retry_at"].isoformat() if row["next_retry_at"] else None,
@@ -25025,6 +25052,7 @@ class MemoryEngine(MemoryEngineInterface):
                         SELECT operation_id, task_payload, status FROM {fq_table("async_operations")}
                         WHERE bank_id = $1 AND operation_type = $2 AND {status_filter}
                           AND task_payload IS NOT NULL
+                        FOR UPDATE SKIP LOCKED
                         """,
                         bank_id,
                         operation_type,
@@ -25059,21 +25087,24 @@ class MemoryEngine(MemoryEngineInterface):
                             # set is silently lost and the models stay stale. Safe to
                             # UPDATE here: dedupe_by_bank holds FOR NO KEY UPDATE on the
                             # bank row, serialising concurrent submits for this bank.
-                            incoming_tags = full_payload.get("pending_refresh_tags")
-                            if incoming_tags:
-                                existing_tags = row_dict.get("pending_refresh_tags") or []
-                                merged_tags = sorted(set(existing_tags) | set(incoming_tags))
-                                if merged_tags != existing_tags:
+                            existing_tags = row_dict.get("pending_refresh_tags") or []
+                            incoming_tags = full_payload.get("pending_refresh_tags") or []
+                            merged_tags = sorted(set(existing_tags) | set(incoming_tags))
+                            carry_manual = full_payload.get("caller_requested") and not row_dict.get("caller_requested")
+                            if carry_manual or (incoming_tags and merged_tags != existing_tags):
+                                if incoming_tags:
                                     row_dict["pending_refresh_tags"] = merged_tags
-                                    await conn.execute(
-                                        f"""
-                                        UPDATE {fq_table("async_operations")}
-                                        SET task_payload = $1::jsonb, updated_at = now()
-                                        WHERE operation_id = $2
-                                        """,
-                                        json.dumps(row_dict, default=_json_default),
-                                        row["operation_id"],
-                                    )
+                                if carry_manual:
+                                    row_dict["caller_requested"] = True
+                                await conn.execute(
+                                    f"""
+                                    UPDATE {fq_table("async_operations")}
+                                    SET task_payload = $1::jsonb, updated_at = now()
+                                    WHERE operation_id = $2
+                                    """,
+                                    json.dumps(row_dict, default=_json_default),
+                                    row["operation_id"],
+                                )
                             logger.debug(
                                 f"{operation_type} task already {row['status']} for bank_id={bank_id}, "
                                 f"skipping duplicate (existing operation_id={row['operation_id']})"

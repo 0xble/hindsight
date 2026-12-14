@@ -950,7 +950,9 @@ def test_every_validated_bank_operation_takes_a_stance_on_scoped_callers():
 
 @pytest.mark.asyncio
 @pytest.mark.memory_backend_incompatible
-async def test_nested_source_scope(memory, scoped_bank, request_context):
+async def test_nested_source_scope(memory, scoped_bank, request_context, monkeypatch):
+    from hindsight_api.engine import memory_engine
+
     pool = await memory._get_pool()
     rows = await pool.fetch("SELECT id,text FROM memory_units WHERE bank_id=$1 AND fact_type='world'", scoped_bank)
     private, rule, obs = [
@@ -988,5 +990,15 @@ async def test_nested_source_scope(memory, scoped_bank, request_context):
             assert [s["id"] for s in unit["source_memories"]] == [str(rule)]
             assert "Shared entity" in unit["entities"]
             assert not {"Hidden entity", "Foreign entity"}.intersection(unit["entities"])
+        build_tree = memory_engine._build_observation_tree_from_units
+
+        def check_tree_features(units, entity_map, *args):
+            names = {entity["canonical_name"] for entity in entity_map[str(obs)]}
+            assert "Shared entity" in names
+            assert not {"Hidden entity", "Foreign entity"}.intersection(names)
+            return build_tree(units, entity_map, *args)
+
+        monkeypatch.setattr(memory_engine, "_build_observation_tree_from_units", check_tree_features)
+        await memory.get_observation_tree(scoped_bank, request_context=dan)
     finally:
         await memory.delete_bank(other, request_context=request_context)

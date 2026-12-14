@@ -2348,13 +2348,21 @@ class MemoriesExtension(Extension, ABC):
 
     @abstractmethod
     async def entity_map_for_units(
-        self, *, conn, fq_table, bank_id: str, unit_ids: list[str]
+        self,
+        *,
+        conn,
+        fq_table,
+        bank_id: str,
+        unit_ids: list[str],
+        tags: list[str] | None = None,
+        tags_match: TagsMatch = "any",
+        tag_groups: list | None = None,
     ) -> dict[str, list[dict[str, str]]]:
         """``{unit_id: [{entity_id, canonical_name}]}`` — the named form recall renders.
 
         Like :meth:`entities_for_units` but carrying each entity's label, because
         recall shows the name on the fact. An observation with no direct postings
-        inherits its source memories' entities, so a hit reads the same either way.
+        inherits entities only from sources in the same bank and requested tag scope.
         """
 
     @abstractmethod

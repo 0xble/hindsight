@@ -714,6 +714,7 @@ async def test_parent_requires_complete_child_set(memory, test_bank_id, request_
     for count in range(3):
         result = await memory.get_operation_status(test_bank_id, parent.hex.upper(), request_context=request_context)
         assert result["status"] == ("completed" if count == 2 else "pending")
+        assert (result["completed_at"] is not None) == (count == 2)
         assert len(result["child_operations"]) == count
         if count < 2:
             await pool.execute(

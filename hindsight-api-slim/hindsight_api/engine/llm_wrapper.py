@@ -495,6 +495,7 @@ def validate_reply(model: type[ModelT], data: Any) -> ModelT:
     above); failing that, as one value with whatever trails it ignored. Anything else still raises.
     """
     copied = False
+    require_complete = getattr(model, "require_complete_json_containers", False)
     while True:
         try:
             return model.model_validate(data)
@@ -504,13 +505,17 @@ def validate_reply(model: type[ModelT], data: Any) -> ModelT:
                 raise
             if not copied:  # decoded in place, so never on the caller's reply
                 data, copied = copy.deepcopy(data), True
-            decoded = [".".join(map(str, e["loc"])) for e in errors if _decode_stringified(data, e)]
+            decoded = [
+                ".".join(map(str, e["loc"]))
+                for e in errors
+                if _decode_stringified(data, e, require_complete=require_complete)
+            ]
             if not decoded:
                 raise
             logger.info(f"[{model.__name__}] decoded field(s) the model sent as a JSON string: {', '.join(decoded)}")
 
 
-def _decode_stringified(data: Any, error: ErrorDetails) -> bool:
+def _decode_stringified(data: Any, error: ErrorDetails, *, require_complete: bool) -> bool:
     """Decode, in place, the string a validation error points at. True when it changed ``data``."""
     *path, key = error["loc"] or (None,)
     parent = data
@@ -528,9 +533,10 @@ def _decode_stringified(data: Any, error: ErrorDetails) -> bool:
     if not isinstance(value, str):
         return False
     decoder = json.JSONDecoder()
+    decode = decoder.decode if require_complete else lambda text: decoder.raw_decode(text)[0]
     if isinstance(parent, dict) and isinstance(key, str):
         try:
-            rest, _ = decoder.raw_decode("{" + json.dumps(key) + ": " + value.strip())
+            rest = decode("{" + json.dumps(key) + ": " + value.strip())
         except json.JSONDecodeError:
             pass
         else:
@@ -539,7 +545,7 @@ def _decode_stringified(data: Any, error: ErrorDetails) -> bool:
                 parent.setdefault(sibling, v)
             return True
     try:
-        decoded, _ = decoder.raw_decode(value.strip())
+        decoded = decode(value.strip())
     except json.JSONDecodeError:
         return False
     if not isinstance(decoded, dict | list):

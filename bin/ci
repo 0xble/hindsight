@@ -142,6 +142,7 @@ PATCH_REGRESSIONS=(
   tests/test_response_schema_validation.py
   tests/test_consolidation_schema_correction.py
   tests/test_consolidation_fork_verdict_contract.py
+  tests/test_ollama_num_ctx_transport.py
   tests/test_consolidation_answer_fixtures.py
   tests/test_consolidation_fact_format.py
   tests/test_consolidation_delete_schema.py

@@ -255,6 +255,7 @@ async def test_requeue_dedupe_merges_pending_refresh_tags(memory: MemoryEngine, 
             bank_id=bank_id,
             request_context=request_context,
             pending_refresh_tags=["entity:1", "entity:3"],
+            caller_requested=True,
         )
     finally:
         memory._task_backend = original_backend
@@ -268,6 +269,7 @@ async def test_requeue_dedupe_merges_pending_refresh_tags(memory: MemoryEngine, 
             first["operation_id"],
         )
     payload_dict = json.loads(payload) if isinstance(payload, str) else payload
+    assert payload_dict["caller_requested"] is True
     assert sorted(payload_dict.get("pending_refresh_tags") or []) == ["entity:1", "entity:3"], (
         f"re-queue's pending_refresh_tags were dropped on dedupe: {payload_dict.get('pending_refresh_tags')}"
     )

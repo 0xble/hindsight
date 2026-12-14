@@ -391,7 +391,9 @@ def _entity_rows_for_units_sql(
     ops: Any,
     unit_ids_placeholder: int,
     *,
+    bank_id_placeholder: int | None = None,
     visible_source_ids_placeholder: int | None = None,
+    source_tag_sql: str = "",
 ) -> str:
     """SQL SELECT producing ``(unit_id, entity_id, canonical_name)`` rows for
     the given unit IDs.
@@ -445,6 +447,13 @@ def _entity_rows_for_units_sql(
 
     if visible_source_ids_placeholder is not None:
         inherited += f" AND src_ue.unit_id = ANY(${visible_source_ids_placeholder}::uuid[])"
+    if bank_id_placeholder is not None:
+        direct += f" AND e.bank_id = ${bank_id_placeholder}"
+        inherited += (
+            f" AND e.bank_id = ${bank_id_placeholder}"
+            f" AND EXISTS (SELECT 1 FROM {mu} WHERE id = src_ue.unit_id"
+            f" AND bank_id = ${bank_id_placeholder} {source_tag_sql})"
+        )
     return f"({direct}) UNION ({inherited})"
 
 
@@ -488,6 +497,9 @@ async def entity_map_for_units(
     fq_table: Callable[[str], str],
     bank_id: str,
     unit_ids: list[str],
+    tags: list[str] | None = None,
+    tags_match: TagsMatch = "any",
+    tag_groups: list | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """``{unit_id: [{entity_id, canonical_name}]}`` — the recall/curation shape.
 
@@ -498,9 +510,14 @@ async def entity_map_for_units(
     if not unit_ids:
         return {}
 
+    source_filter = build_tag_filter_clause(tags, tags_match, tag_groups, 3)
     rows = await conn.fetch(
-        _entity_rows_for_units_sql(fq_table, _ops_for(conn), unit_ids_placeholder=1),
+        _entity_rows_for_units_sql(
+            fq_table, _ops_for(conn), unit_ids_placeholder=1, bank_id_placeholder=2, source_tag_sql=source_filter.sql
+        ),
         _as_uuids(unit_ids),
+        bank_id,
+        *source_filter.params,
     )
     by_unit: dict[str, list[dict[str, str]]] = {}
     # A set per unit, not a scan of its bucket per row: an observation inheriting hundreds of

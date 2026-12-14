@@ -33,7 +33,7 @@ from enum import StrEnum
 from fnmatch import fnmatchcase
 from itertools import combinations
 from threading import Lock
-from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, ClassVar, Literal, cast
 
 import asyncpg
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
@@ -1581,6 +1581,10 @@ class _FactDecision(BaseModel):
 
 class _FactBatchResponse(BaseModel):
     """The consolidation answer: one entry per new fact, turned into actions by :meth:`to_actions`."""
+
+    # Complete stringified containers can be normalized, but discarding trailing
+    # content would let a partial verdict authorize writes.
+    require_complete_json_containers: ClassVar[bool] = True
 
     facts: list[_FactDecision] = []
     deletes: list[_DeleteAction] = []

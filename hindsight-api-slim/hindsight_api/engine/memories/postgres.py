@@ -933,9 +933,25 @@ class PostgresMemories(MemoriesExtension):
         return await graph.entities_for_units(conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_ids=unit_ids)
 
     async def entity_map_for_units(
-        self, *, conn, fq_table, bank_id: str, unit_ids: list[str]
+        self,
+        *,
+        conn,
+        fq_table,
+        bank_id: str,
+        unit_ids: list[str],
+        tags: list[str] | None = None,
+        tags_match: TagsMatch = "any",
+        tag_groups: list | None = None,
     ) -> dict[str, list[dict[str, str]]]:
-        return await graph.entity_map_for_units(conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_ids=unit_ids)
+        return await graph.entity_map_for_units(
+            conn=conn,
+            fq_table=fq_store_table,
+            bank_id=bank_id,
+            unit_ids=unit_ids,
+            tags=tags,
+            tags_match=tags_match,
+            tag_groups=tag_groups,
+        )
 
     async def resolve_entity_names(self, *, conn, fq_table, bank_id: str, entity_ids: list[str]) -> dict[str, str]:
         return await graph.resolve_entity_names(
