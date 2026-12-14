@@ -1863,7 +1863,9 @@ async def test_recall_include_entities_hydrates_names_from_registry(
             bank_id,
             "Quantum Lab",
         )
-    store.rows[fact_id] = _stored(fact_id, "the quantum lab published its results", "world", entity_ids=[str(ent_id)])
+    store.rows[fact_id] = _stored(
+        fact_id, "the quantum lab published its results", "world", tags=["team:shared"], entity_ids=[str(ent_id)]
+    )
 
     try:
         result = await memory.recall_async(
@@ -1881,6 +1883,17 @@ async def test_recall_include_entities_hydrates_names_from_registry(
             f"entity id must resolve to the registry name; got {by_id[fact_id].entities}"
         )
         assert result.entities and "Quantum Lab" in result.entities
+        scoped = await memory.recall_async(
+            bank_id=bank_id,
+            query="quantum lab results",
+            fact_type=["world"],
+            tags=["team:shared"],
+            max_tokens=4096,
+            include_entities=True,
+            max_entity_tokens=2000,
+            request_context=request_context,
+        )
+        assert not next(r for r in scoped.results if str(r.id) == fact_id).entities
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM entities WHERE bank_id = $1", bank_id)

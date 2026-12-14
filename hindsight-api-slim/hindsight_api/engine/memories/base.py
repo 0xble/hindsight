@@ -2348,6 +2348,11 @@ class MemoriesExtension(Extension, ABC):
 
     @abstractmethod
     async def entity_map_for_units(
+        self, *, conn, fq_table, bank_id: str, unit_ids: list[str]
+    ) -> dict[str, list[dict[str, str]]]:
+        """``{unit_id: [{entity_id, canonical_name}]}`` for an unscoped bank read."""
+
+    async def scoped_entity_map_for_units(
         self,
         *,
         conn,
@@ -2358,12 +2363,11 @@ class MemoriesExtension(Extension, ABC):
         tags_match: TagsMatch = "any",
         tag_groups: list | None = None,
     ) -> dict[str, list[dict[str, str]]]:
-        """``{unit_id: [{entity_id, canonical_name}]}`` — the named form recall renders.
-
-        Like :meth:`entities_for_units` but carrying each entity's label, because
-        recall shows the name on the fact. An observation with no direct postings
-        inherits entities only from sources in the same bank and requested tag scope.
-        """
+        """Hydrate inherited labels only from sources visible in the supplied scope."""
+        if tags or tag_groups:
+            # Older stores cannot prove which source contributed a label.
+            return {}
+        return await self.entity_map_for_units(conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids)
 
     @abstractmethod
     async def resolve_entity_names(self, *, conn, fq_table, bank_id: str, entity_ids: list[str]) -> dict[str, str]:

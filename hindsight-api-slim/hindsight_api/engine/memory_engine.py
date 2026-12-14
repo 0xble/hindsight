@@ -11868,7 +11868,9 @@ class MemoryEngine(MemoryEngineInterface):
                     # map from the results themselves and resolve names in one Postgres
                     # lookup — and when no result carries any entity (chunks mode) skip all
                     # work, acquiring no connection at all.
-                    if all(sr.retrieval.entity_ids is not None for sr in top_scored):
+                    if not (request.tags or request.tag_groups) and all(
+                        sr.retrieval.entity_ids is not None for sr in top_scored
+                    ):
                         # Normalise ids to str once, here at the boundary: a store may
                         # hand back UUIDs, and everything downstream (the union, the
                         # membership test, the map keys) then speaks one type.
@@ -11889,7 +11891,7 @@ class MemoryEngine(MemoryEngineInterface):
                             # The memory carries its own entity ids; the store resolves
                             # them to names (observations inherit their sources') against
                             # its own entity registry.
-                            fact_entity_map = await get_memories().entity_map_for_units(
+                            fact_entity_map = await get_memories().scoped_entity_map_for_units(
                                 conn=entity_conn,
                                 fq_table=fq_table,
                                 bank_id=request.bank_id,
@@ -18034,7 +18036,7 @@ class MemoryEngine(MemoryEngineInterface):
                     tags_match=tags_match,
                     tag_groups=tag_groups or None,
                 )
-                if store.store_owned_for(bank_id):
+                if store.store_owned_for(bank_id) and not (tags or tag_groups):
                     # A store that owns its memories returns each one with its full entity ids, an
                     # observation's included (unioned from its sources when written), as export
                     # relies on. So only the names are left to look up: `entity_map_for_units` would
@@ -18058,7 +18060,7 @@ class MemoryEngine(MemoryEngineInterface):
                     entity_map = {}
                     for start in range(0, len(unit_ids), _OBSERVATION_TREE_ENTITY_PAGE):
                         entity_map.update(
-                            await store.entity_map_for_units(
+                            await store.scoped_entity_map_for_units(
                                 conn=conn,
                                 fq_table=fq_table,
                                 bank_id=bank_id,

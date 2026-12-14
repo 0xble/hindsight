@@ -158,7 +158,9 @@ it does not merge separate guard lineage into an ordinary exact twin.
   namespace before the delete commits and frees the public ID, using that same
   transaction for PostgreSQL file rows. Limit observation sources and IDs on
   single and bulk reads. Resolve inherited entity names only from visible
-  same-bank sources in detail, recall and tree reads.
+  same-bank sources in detail, recall and tree reads. Keep the legacy store
+  interface callable unchanged. Stores without scoped label hydration omit
+  those labels from tagged recall and tree reads.
 - **Reporting and routing:** Apply the exclusive end before bucketing memories.
   Route `mental-models/search` without `q` to the model with that ID.
 - **Workers:** Only hand off full-bank retries to runnable full-bank operations.
