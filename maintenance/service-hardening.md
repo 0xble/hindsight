@@ -154,12 +154,15 @@ it does not merge separate guard lineage into an ordinary exact twin.
 
 - **Status:** Active on the v1.3.2 line. Source: [fork integration](https://github.com/0xble/hindsight/pull/167).
 - **Restore and reads:** Verify the restore marker against the locked bank row.
-  Do not clear an existing target for a legacy marker. Limit observation sources
-  and IDs to the requesting bank and tag groups on single and bulk reads.
+  Do not clear an existing target for a legacy marker. Drop a partial restore's
+  namespace before the delete commits and frees the public ID. Limit observation
+  sources, IDs and inherited entity names to the same bank- and tag-scoped rows
+  on single and bulk reads.
 - **Reporting and routing:** Apply the exclusive end before bucketing memories.
   Route `mental-models/search` without `q` to the model with that ID.
-- **Workers:** Only hand off full-bank retries to runnable full-bank operations,
-  merging refresh tags under lock. Canonicalize parent IDs and require the
+- **Workers:** Only hand off full-bank retries to runnable full-bank operations.
+  Merge the processing row's durable refresh tags and manual-drain intent into
+  the successor before cancelling it. Canonicalize parent IDs and require the
   expected nonempty child count before repairing pending status.
 - **Regression:** `uv run --frozen --extra all pytest -n2 tests/test_bank_restore_retry.py tests/test_bank_stats.py::test_stats_partial_hour tests/test_tag_scope.py::test_nested_source_scope tests/test_pages.py::TestMentalModelSearch tests/test_consolidation_retry_dedup_by_bank.py tests/test_operation_status.py`
 - **Rollback:** Hold promotion and use the previous qualified source. No data migration.

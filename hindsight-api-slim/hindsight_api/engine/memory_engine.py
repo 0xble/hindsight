@@ -13163,6 +13163,13 @@ class MemoryEngine(MemoryEngineInterface):
                             if internal_id:
                                 bank_internal_id = str(internal_id)
                             result["bank_deleted"] = True
+                            if _expected_internal_id is not None:
+                                # A replacement cannot insert this public ID until the
+                                # delete commits. Sweep the partial restore's namespace
+                                # under that fence, not from the post-commit cleanup.
+                                if _del_store.store_owned_for(bank_id):
+                                    await _del_store.drop_bank_storage(bank_id)
+                                await self._delete_files_quietly(legacy_files, prefixes=[bank_storage_prefix(bank_id)])
 
                 except Exception as e:
                     from .curation_batch import CurationBatchConflict
@@ -13195,7 +13202,7 @@ class MemoryEngine(MemoryEngineInterface):
         # The bank's stored files, now that the rows naming them are committed away. A
         # deleted bank takes its whole prefix (exports and imports included); a cleared
         # one keeps those, since its operations still reference them.
-        if not fact_type:
+        if not fact_type and _expected_internal_id is None:
             prefix = bank_storage_prefix(bank_id)
             await self._delete_files_quietly(
                 legacy_files,
@@ -13214,7 +13221,7 @@ class MemoryEngine(MemoryEngineInterface):
         from .memories import DeletePredicate, get_memories
 
         store = get_memories()
-        if bank_present and store.store_owned_for(bank_id):
+        if _expected_internal_id is None and bank_present and store.store_owned_for(bank_id):
             # Three cases, and the middle one is the whole point. `delete_bank_profile` is what
             # separates "delete this bank" from "clear this bank's memories" — the API's clear
             # endpoint calls in with it False, and the bank goes on existing afterwards.
@@ -24790,15 +24797,33 @@ class MemoryEngine(MemoryEngineInterface):
             return None
         backend = await self._get_backend()
         operations = fq_table("async_operations")
+        op_uuid = uuid.UUID(operation_id)
         try:
             async with acquire_with_retry(backend) as conn, conn.transaction():
+                # Successful batches persist their refresh obligations after the
+                # worker claims the task. Hold this row through cancellation.
+                current = await conn.fetchrow(
+                    f"SELECT task_payload FROM {operations} WHERE operation_id = $1 "
+                    f"AND bank_id = $2 AND operation_type = 'consolidation' AND status = 'processing' FOR UPDATE",
+                    op_uuid,
+                    bank_id,
+                )
+                if current is None:
+                    return None
+                durable = conn.parse_json(current["task_payload"]) or {}
+                if durable.get("observation_scopes") is not None:
+                    return None
+                refresh_tags = set(task.get("pending_refresh_tags") or []) | set(
+                    durable.get("pending_refresh_tags") or []
+                )
+                caller_requested = task.get("caller_requested") or durable.get("caller_requested")
                 rows = await conn.fetch(
                     f"""SELECT operation_id, task_payload FROM {operations}
                     WHERE bank_id = $1 AND operation_type = 'consolidation'
                       AND status = 'pending' AND operation_id != $2 AND task_payload IS NOT NULL
                     ORDER BY operation_id FOR UPDATE SKIP LOCKED""",
                     bank_id,
-                    uuid.UUID(operation_id),
+                    op_uuid,
                 )
                 for row in rows:
                     payload = conn.parse_json(row["task_payload"]) or {}
@@ -24810,10 +24835,13 @@ class MemoryEngine(MemoryEngineInterface):
                         or payload.get("observation_scopes") is not None
                     ):
                         continue
-                    if task.get("pending_refresh_tags"):
-                        payload["pending_refresh_tags"] = sorted(
-                            set(payload.get("pending_refresh_tags") or []) | set(task["pending_refresh_tags"])
-                        )
+                    if refresh_tags or caller_requested:
+                        if refresh_tags:
+                            payload["pending_refresh_tags"] = sorted(
+                                set(payload.get("pending_refresh_tags") or []) | refresh_tags
+                            )
+                        if caller_requested:
+                            payload["caller_requested"] = True
                         await conn.execute(
                             f"UPDATE {operations} SET task_payload = $1::jsonb, updated_at = now() WHERE operation_id = $2",
                             json.dumps(payload),
@@ -24824,7 +24852,7 @@ class MemoryEngine(MemoryEngineInterface):
                         f"SET status = 'cancelled', error_message = $2, updated_at = NOW(), completed_at = NOW(), "
                         f"result_metadata = COALESCE(result_metadata, '{{}}'::jsonb) || $3::jsonb "
                         f"WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')",
-                        uuid.UUID(operation_id),
+                        op_uuid,
                         error_message[:5000],
                         json.dumps({"superseded_by": successor}),
                     )

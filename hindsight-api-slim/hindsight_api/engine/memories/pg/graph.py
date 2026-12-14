@@ -390,6 +390,8 @@ def _entity_rows_for_units_sql(
     fq_table: Callable[[str], str],
     ops: Any,
     unit_ids_placeholder: int,
+    *,
+    visible_source_ids_placeholder: int | None = None,
 ) -> str:
     """SQL SELECT producing ``(unit_id, entity_id, canonical_name)`` rows for
     the given unit IDs.
@@ -441,6 +443,8 @@ def _entity_rows_for_units_sql(
             f"AND NOT EXISTS (SELECT 1 FROM {ue} d WHERE d.unit_id = obs.id)"
         )
 
+    if visible_source_ids_placeholder is not None:
+        inherited += f" AND src_ue.unit_id = ANY(${visible_source_ids_placeholder}::uuid[])"
     return f"({direct}) UNION ({inherited})"
 
 

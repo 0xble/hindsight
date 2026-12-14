@@ -20,7 +20,9 @@ import pytest
 
 from hindsight_api.engine.db_utils import acquire_with_retry
 from hindsight_api.engine.memory_engine import _is_non_retryable_task_error
+from hindsight_api.engine.retain import bank_utils
 from hindsight_api.engine.schema import fq_table
+from hindsight_api.engine.storage import bank_storage_prefix
 from hindsight_api.engine.transfer import TransferScope, export_bank, importer
 from hindsight_api.worker.exceptions import RetryTaskAt
 
@@ -127,6 +129,37 @@ async def test_a_retry_leaves_alone_a_bank_that_took_the_id_after_the_crash(
         status = await memory.get_operation_status(src, task["operation_id"], request_context=request_context)
         assert status["status"] == "failed"
         assert "already exists" in (status.get("error_message") or "")
+    finally:
+        await memory.delete_bank(src, request_context=request_context)
+        await memory.delete_bank(dst, request_context=request_context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.memory_backend_incompatible
+async def test_retry_cleanup_leaves_replacement_files_after_the_delete_commit(memory, request_context, monkeypatch):
+    src, dst = _bank("retry-src"), _bank("retry-dst")
+    prefix = bank_storage_prefix(dst)
+    old_key = f"{prefix}files/partial.txt"
+    new_key = f"{prefix}files/replacement.txt"
+    try:
+        crashed = await _crash_a_restore(memory, monkeypatch, request_context, src, dst)
+        await memory._file_storage.store(file_data=b"partial", key=old_key)
+        real_drop = bank_utils.drop_bank_vector_indexes
+
+        async def create_replacement_after_commit(*args, **kwargs):
+            monkeypatch.setattr(bank_utils, "drop_bank_vector_indexes", real_drop)
+            await memory.retain_async(
+                bank_id=dst, content="Dave lives in Rome.", document_id="dave", request_context=request_context
+            )
+            await memory._file_storage.store(file_data=b"replacement", key=new_key)
+            return await real_drop(*args, **kwargs)
+
+        monkeypatch.setattr(bank_utils, "drop_bank_vector_indexes", create_replacement_after_commit)
+        await memory.execute_task({**crashed.task, "_retry_count": 1})
+        assert await _documents(memory, dst, request_context) == ["dave"]
+        assert bytes(await memory._file_storage.retrieve(new_key)) == b"replacement"
+        with pytest.raises(FileNotFoundError):
+            await memory._file_storage.retrieve(old_key)
     finally:
         await memory.delete_bank(src, request_context=request_context)
         await memory.delete_bank(dst, request_context=request_context)

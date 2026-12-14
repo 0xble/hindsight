@@ -965,6 +965,16 @@ async def test_nested_source_scope(memory, scoped_bank, request_context):
         )
         foreign = await pool.fetchval("SELECT id FROM memory_units WHERE bank_id=$1 AND fact_type='world'", other)
         assert foreign is not None
+        await pool.execute("DELETE FROM unit_entities WHERE unit_id=$1", obs)
+        for owner, unit_id, name in (
+            (scoped_bank, private, "Hidden entity"),
+            (scoped_bank, rule, "Shared entity"),
+            (other, foreign, "Foreign entity"),
+        ):
+            entity_id = await pool.fetchval(
+                "INSERT INTO entities (bank_id, canonical_name) VALUES ($1, $2) RETURNING id", owner, name
+            )
+            await pool.execute("INSERT INTO unit_entities (unit_id, entity_id) VALUES ($1, $2)", unit_id, entity_id)
         await pool.execute(
             "UPDATE memory_units SET fact_type='observation', source_memory_ids=$1 WHERE id=$2",
             [private, rule, foreign],
@@ -976,5 +986,7 @@ async def test_nested_source_scope(memory, scoped_bank, request_context):
         for unit in (single, bulk.items[str(obs)]):
             assert unit["source_memory_ids"] == [str(rule)]
             assert [s["id"] for s in unit["source_memories"]] == [str(rule)]
+            assert "Shared entity" in unit["entities"]
+            assert not {"Hidden entity", "Foreign entity"}.intersection(unit["entities"])
     finally:
         await memory.delete_bank(other, request_context=request_context)

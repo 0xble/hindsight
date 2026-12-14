@@ -359,13 +359,29 @@ async def get_memory_unit(
     if not row:
         return None
 
-    # Get entity information. _entity_rows_for_units_sql handles the
-    # observation→source_memory_ids inheritance fallback in SQL, so a
-    # single query covers direct rows and inherited ones.
+    source_ids = row["source_memory_ids"] if row["fact_type"] == "observation" else None
+    source_rows = []
+    if source_ids:
+        groups = build_tag_groups_where_clause(tag_groups, 3)
+        source_rows = await conn.fetch(
+            f"""
+            SELECT id, text, fact_type, context, occurred_start, mentioned_at
+            FROM {fq_table("memory_units")}
+            WHERE id = ANY($1::uuid[]) AND bank_id = $2 {groups.sql}
+            ORDER BY mentioned_at DESC NULLS LAST
+            """,
+            source_ids,
+            bank_id,
+            *groups.params,
+        )
+
+    # Direct postings belong to the unit. Inherited postings may only use
+    # the same visible source rows returned below, including an empty set.
     entities_rows = await conn.fetch(
-        # Same order as the listing, so the two reads agree (#6271).
-        _entity_rows_for_units_sql(ops=ops, fq_table=fq_table, unit_ids_placeholder=1) + " ORDER BY canonical_name",
+        _entity_rows_for_units_sql(ops=ops, fq_table=fq_table, unit_ids_placeholder=1, visible_source_ids_placeholder=2)
+        + " ORDER BY canonical_name",
         [row["id"]],
+        [source["id"] for source in source_rows],
     )
     entities = [r["canonical_name"] for r in entities_rows]
 
@@ -401,22 +417,7 @@ async def get_memory_unit(
     if row["fact_type"] == "observation":
         result["history"] = []
 
-    if row["fact_type"] == "observation" and row["source_memory_ids"]:
-        source_ids = row["source_memory_ids"]
-        groups = build_tag_groups_where_clause(tag_groups, 3)
-
-        # Fetch source memories
-        source_rows = await conn.fetch(
-            f"""
-            SELECT id, text, fact_type, context, occurred_start, mentioned_at
-            FROM {fq_table("memory_units")}
-            WHERE id = ANY($1::uuid[]) AND bank_id = $2 {groups.sql}
-            ORDER BY mentioned_at DESC NULLS LAST
-            """,
-            source_ids,
-            bank_id,
-            *groups.params,
-        )
+    if source_ids:
         visible = {str(r["id"]) for r in source_rows}
         result["source_memory_ids"] = [str(sid) for sid in source_ids if str(sid) in visible]
         result["source_memories"] = [
