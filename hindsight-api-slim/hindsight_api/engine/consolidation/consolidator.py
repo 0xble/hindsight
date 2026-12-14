@@ -5724,6 +5724,7 @@ def _schema_correction_feedback(exc: ValidationError, response_model: type[BaseM
             (kind == "model_type" and (len(loc) == 2 or (nested and len(loc) == 4)))
             or (kind == "missing" and len(loc) == 3 and loc[2] in fields[loc[0]])
             or (kind == "missing" and nested and len(loc) == 5 and loc[4] in nested_fields)
+            or (kind == "union_tag_not_found" and nested and len(loc) == 4)
         ):
             return None
         # Bound both count and index rendering without copying arbitrary locations.

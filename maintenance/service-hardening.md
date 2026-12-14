@@ -157,7 +157,8 @@ it does not merge separate guard lineage into an ordinary exact twin.
   Do not clear an existing target for a legacy marker. Drop a partial restore's
   namespace before the delete commits and frees the public ID, using that same
   transaction for PostgreSQL file rows. Limit observation sources and IDs on
-  single and bulk reads. Resolve inherited entity names only from visible
+  single, bulk and recall reads before budgeting source text. Resolve inherited
+  entity names only from visible
   same-bank sources in detail, recall and tree reads. Keep the legacy store
   interface callable unchanged. Stores without scoped label hydration omit
   those labels from tagged recall and tree reads.
@@ -170,7 +171,8 @@ it does not merge separate guard lineage into an ordinary exact twin.
   repairing pending parent status and return the repaired timestamps.
 - **Consolidation replies:** Normalize only complete stringified containers.
   Keep upstream's complete sibling recovery without letting a prefix of an
-  invalid verdict authorize writes.
+  invalid verdict authorize writes. Reject duplicate or conflicting recovered
+  keys. Allow bounded correction for missing effects in both schema modes.
 - **Regression:** `uv run --frozen --extra all pytest -n2 tests/test_bank_restore_retry.py tests/test_bank_stats.py::test_stats_partial_hour tests/test_tag_scope.py::test_nested_source_scope tests/test_pages.py::TestMentalModelSearch tests/test_consolidation_retry_dedup_by_bank.py tests/test_consolidation_multi_round_refresh_3411.py tests/test_operation_status.py tests/test_ollama_num_ctx_transport.py`
 - **Rollback:** Hold promotion and use the previous qualified source. No data migration.
 - **Retire when:** Assess each safeguard independently against released upstream

@@ -11812,6 +11812,20 @@ class MemoryEngine(MemoryEngineInterface):
                                 conn=sf_conn, fq_table=fq_table, bank_id=request.bank_id, unit_ids=source_ids_ordered
                             )
 
+                            # Only bank-resolved, visible rows may contribute IDs or spend the budget.
+                            visible_rows = filter_results_by_tags(
+                                list(source_row_by_id.values()), request.tags, request.tags_match
+                            )
+                            source_row_by_id = {
+                                row.unit_id: row
+                                for row in filter_results_by_tag_groups(visible_rows, request.tag_groups)
+                            }
+                            source_ids_ordered = [sid for sid in source_ids_ordered if sid in source_row_by_id]
+                            source_fact_ids_by_obs = {
+                                oid: [sid for sid in ids if sid in source_row_by_id]
+                                for oid, ids in source_fact_ids_by_obs.items()
+                            }
+
                             def _make_source_fact(sid: str, r: "StoredMemory") -> MemoryFact:
                                 return MemoryFact(
                                     id=sid,
@@ -11856,7 +11870,8 @@ class MemoryEngine(MemoryEngineInterface):
             # The store resolves both a memory's direct entity postings and an
             # observation's inherited-from-sources entities in one call.
             fact_entity_map = {}  # unit_id -> list of {entity_id, canonical_name}
-            if request.include_entities and top_scored:
+            # An explicit empty posting is complete, including inherited entities. None is unknown.
+            if request.include_entities and any(sr.retrieval.entity_ids != [] for sr in top_scored):
                 unit_ids = [sr.id for sr in top_scored]
                 if unit_ids:
                     from .memories import get_memories
@@ -11868,7 +11883,7 @@ class MemoryEngine(MemoryEngineInterface):
                     # map from the results themselves and resolve names in one Postgres
                     # lookup — and when no result carries any entity (chunks mode) skip all
                     # work, acquiring no connection at all.
-                    if not (request.tags or request.tag_groups) and all(
+                    if not tag_filter_active(request.tags, request.tags_match, request.tag_groups) and all(
                         sr.retrieval.entity_ids is not None for sr in top_scored
                     ):
                         # Normalise ids to str once, here at the boundary: a store may
@@ -18036,7 +18051,7 @@ class MemoryEngine(MemoryEngineInterface):
                     tags_match=tags_match,
                     tag_groups=tag_groups or None,
                 )
-                if store.store_owned_for(bank_id) and not (tags or tag_groups):
+                if store.store_owned_for(bank_id) and not tag_filter_active(tags, tags_match, tag_groups):
                     # A store that owns its memories returns each one with its full entity ids, an
                     # observation's included (unioned from its sources when written), as export
                     # relies on. So only the names are left to look up: `entity_map_for_units` would

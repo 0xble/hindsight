@@ -495,6 +495,28 @@ async def test_correction_failure_counters_and_request_usage(provider, config, i
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict_schema", [False, True])
+async def test_missing_effect_allows_one_bounded_correction(provider, config, strict_schema):
+    config.llm_strict_schema_consolidation = strict_schema
+    malformed = {
+        "facts": [
+            {
+                "fact_id": "F1",
+                "kind": "lasting",
+                "adds": "no",
+                "new": [],
+                "existing": [{"observation_id": "PRIVATE_MALFORMED_VALUE"}],
+            }
+        ]
+    }
+    stub = install(provider, [malformed, VALID])
+    result = await batch(provider, config)
+    assert not result.failed and len(stub.requests) == 2
+    feedback = stub.requests[1]["messages"][-1]["content"]
+    assert "facts.0.existing.0" in feedback and "PRIVATE_MALFORMED_VALUE" not in feedback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strict_schema", [False, True])
 async def test_constrained_schema_preserves_observation_cap(provider, config, strict_schema):
     config.llm_strict_schema_consolidation = strict_schema
     stub = install(provider, [MISSING, VALID])

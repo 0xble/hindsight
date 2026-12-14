@@ -1948,6 +1948,22 @@ async def test_recall_include_entities_omits_entityless_unit(
             f"got {by_id[without_entity_id].entities!r}"
         )
         assert result.entities and list(result.entities) == ["Quantum Lab"]
+        # Even one nonempty or unresolved posting requires scoped hydration for the batch.
+        from unittest.mock import AsyncMock
+
+        hydrate = AsyncMock(wraps=store.scoped_entity_map_for_units)
+        store.scoped_entity_map_for_units = hydrate
+        scoped = await memory.recall_async(
+            bank_id=bank_id,
+            query="lab and cafeteria",
+            fact_type=["world"],
+            tags_match="exact",
+            max_tokens=4096,
+            include_entities=True,
+            request_context=request_context,
+        )
+        assert set(hydrate.call_args.kwargs["unit_ids"]) == {with_entity_id, without_entity_id}
+        assert all(not r.entities for r in scoped.results)
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM entities WHERE bank_id = $1", bank_id)
@@ -2076,6 +2092,35 @@ async def test_recall_all_enrichments_together_through_store(
         # entities: the observation's inline id resolved to the registry name
         assert by_id[obs_id].entities == ["billing service"]
         assert result.entities and "billing service" in result.entities
+
+        # A store-owned observation carries the union of its sources' entities. A scoped
+        # reader must not receive the private source's labels, even on the inline path.
+        store.carries_entity_ids_on_result = True
+        visible_id = str(uuid.uuid4())
+        store.rows[src_id] = _stored(src_id, src_text, "world", tags=["private"], entity_ids=[str(ent_id)])
+        store.rows[visible_id] = _stored(visible_id, "shared migration", "world", tags=["shared"])
+        store.rows[obs_id] = _stored(
+            obs_id,
+            "Alice handles infra migrations",
+            "observation",
+            tags=["shared"],
+            source_memory_ids=[src_id, visible_id],
+            entity_ids=[str(ent_id)],
+        )
+        scoped = await memory.recall_async(
+            bank_id=bank_id,
+            query="Alice migration",
+            fact_type=["observation"],
+            tags=["shared"],
+            tags_match="all_strict",
+            include_entities=True,
+            include_source_facts=True,
+            request_context=request_context,
+        )
+        observation = next(r for r in scoped.results if str(r.id) == obs_id)
+        assert observation.source_fact_ids == [visible_id]
+        assert set(scoped.source_facts or {}) == {visible_id}
+        assert not observation.entities and "billing service" not in scoped.model_dump_json()
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM entities WHERE bank_id = $1", bank_id)

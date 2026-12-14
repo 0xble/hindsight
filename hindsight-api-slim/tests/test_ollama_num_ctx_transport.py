@@ -43,12 +43,21 @@ def _make_llm(base_url: str, **kwargs) -> OpenAICompatibleLLM:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("native", [False, True])
-async def test_consolidation_rejects_partial_container_at_provider_boundary(native):
+@pytest.mark.parametrize(
+    "container",
+    [
+        '["incomplete"] trailing text',
+        '["accepted"],"existing":[42]}',
+        '["accepted"],"new":["replacement"]}',
+        '["accepted"],"adds":"no","adds":"yes"}',
+    ],
+)
+async def test_consolidation_rejects_partial_container_at_provider_boundary(native, container):
     verdict = {"kind": "lasting", "adds": "yes", "existing": []}
     content = json.dumps(
         {
             "facts": [
-                {**verdict, "fact_id": "F1", "new": '["incomplete"] trailing text'},
+                {**verdict, "fact_id": "F1", "new": container},
                 {**verdict, "fact_id": "F2", "new": ["valid"]},
             ]
         }

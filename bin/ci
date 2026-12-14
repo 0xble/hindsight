@@ -135,6 +135,7 @@ PATCH_REGRESSIONS=(
   tests/test_bank_restore_retry.py
   tests/test_bank_stats.py::test_stats_partial_hour
   tests/test_consolidation_retry_dedup_by_bank.py
+  tests/test_consolidation_multi_round_refresh_3411.py::test_requeue_dedupe_merges_pending_refresh_tags
   tests/test_pages.py::TestMentalModelSearch
   tests/test_tag_scope.py::test_nested_source_scope
   tests/test_chunk_storage_delete_ordering.py

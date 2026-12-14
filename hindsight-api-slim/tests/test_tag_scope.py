@@ -951,7 +951,11 @@ def test_every_validated_bank_operation_takes_a_stance_on_scoped_callers():
 @pytest.mark.asyncio
 @pytest.mark.memory_backend_incompatible
 async def test_nested_source_scope(memory, scoped_bank, request_context, monkeypatch):
+    import json
+    from dataclasses import asdict
+
     from hindsight_api.engine import memory_engine
+    from hindsight_api.engine.observation_tree import iter_files
 
     pool = await memory._get_pool()
     rows = await pool.fetch("SELECT id,text FROM memory_units WHERE bank_id=$1 AND fact_type='world'", scoped_bank)
@@ -990,6 +994,30 @@ async def test_nested_source_scope(memory, scoped_bank, request_context, monkeyp
             assert [s["id"] for s in unit["source_memories"]] == [str(rule)]
             assert "Shared entity" in unit["entities"]
             assert not {"Hidden entity", "Foreign entity"}.intersection(unit["entities"])
+        recalled = await memory.recall_async(
+            bank_id=scoped_bank,
+            query="latency",
+            fact_type=["observation"],
+            request_context=dan,
+            include_source_facts=True,
+            include_entities=True,
+            max_source_facts_tokens=4096,
+        )
+        fact = next(r for r in recalled.results if str(r.id) == str(obs))
+        assert fact.source_fact_ids == [str(rule)]
+        # Other visible observations in scoped_bank contribute their own sources.
+        assert recalled.source_facts and str(rule) in recalled.source_facts
+        assert all(tags_satisfy_groups(source.tags, DAN_SCOPE) for source in recalled.source_facts.values())
+        payload = recalled.model_dump_json()
+        for excluded in (str(private), str(foreign), "interviewing", "Hidden entity", "Foreign entity"):
+            assert excluded not in payload
+
+        await pool.execute(
+            "INSERT INTO memory_units (bank_id, text, fact_type, source_memory_ids, tags, embedding) "
+            "SELECT bank_id, text || i::text, fact_type, source_memory_ids, tags, embedding "
+            "FROM memory_units CROSS JOIN generate_series(1,7) i WHERE id=$1",
+            obs,
+        )
         build_tree = memory_engine._build_observation_tree_from_units
 
         def check_tree_features(units, entity_map, *args):
@@ -999,6 +1027,11 @@ async def test_nested_source_scope(memory, scoped_bank, request_context, monkeyp
             return build_tree(units, entity_map, *args)
 
         monkeypatch.setattr(memory_engine, "_build_observation_tree_from_units", check_tree_features)
-        await memory.get_observation_tree(scoped_bank, request_context=dan)
+        tree = await memory.get_observation_tree(scoped_bank, request_context=dan)
+        assert tree.observation_count >= 8
+        assert any(f.kind == "topic" for f in iter_files(tree))
+        serialized = json.dumps(asdict(tree), default=str)
+        assert "Shared entity" in serialized
+        assert "Hidden entity" not in serialized and "Foreign entity" not in serialized
     finally:
         await memory.delete_bank(other, request_context=request_context)

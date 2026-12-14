@@ -532,7 +532,14 @@ def _decode_stringified(data: Any, error: ErrorDetails, *, require_complete: boo
         return False
     if not isinstance(value, str):
         return False
-    decoder = json.JSONDecoder()
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise json.JSONDecodeError("Duplicate key in recovered container", "", 0)
+        return obj
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object if require_complete else None)
     decode = decoder.decode if require_complete else lambda text: decoder.raw_decode(text)[0]
     if isinstance(parent, dict) and isinstance(key, str):
         try:
@@ -540,6 +547,8 @@ def _decode_stringified(data: Any, error: ErrorDetails, *, require_complete: boo
         except json.JSONDecodeError:
             pass
         else:
+            if require_complete and any(sibling != key and sibling in parent for sibling in rest):
+                return False
             parent[key] = rest[key]
             for sibling, v in rest.items():
                 parent.setdefault(sibling, v)

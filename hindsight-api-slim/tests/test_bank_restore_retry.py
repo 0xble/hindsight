@@ -11,11 +11,13 @@ The two follow-ups #6408 left open:
   the worker retried before failing the operation. They now fail it at once.
 """
 
+import asyncio
 import json
 import uuid
 from dataclasses import dataclass
 from typing import Any
 
+import asyncpg
 import pytest
 
 from hindsight_api.engine.db_utils import acquire_with_retry
@@ -129,6 +131,44 @@ async def test_a_retry_leaves_alone_a_bank_that_took_the_id_after_the_crash(
         status = await memory.get_operation_status(src, task["operation_id"], request_context=request_context)
         assert status["status"] == "failed"
         assert "already exists" in (status.get("error_message") or "")
+    finally:
+        await memory.delete_bank(src, request_context=request_context)
+        await memory.delete_bank(dst, request_context=request_context)
+
+
+@pytest.mark.asyncio
+@pytest.mark.memory_backend_incompatible
+async def test_restore_cleanup_rolls_back_and_retries_with_one_slot(memory, request_context, monkeypatch, pg0_db_url):
+    src, dst = _bank("retry-src"), _bank("retry-dst")
+    key = f"{bank_storage_prefix(dst)}files/partial.txt"
+    try:
+        crashed = await _crash_a_restore(memory, monkeypatch, request_context, src, dst)
+        storage = memory._file_storage
+        await storage.store(file_data=b"partial", key=key)
+        sweep = storage.delete_prefix_in_transaction
+        backend = await memory._get_backend()
+        pool = await memory._get_pool()
+        owner = await pool.fetchval("SELECT internal_id FROM banks WHERE bank_id=$1", dst)
+
+        async def abort_after_sweep(*args, **kwargs):
+            await sweep(*args, **kwargs)
+            raise RuntimeError("abort after file sweep")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(storage, "delete_prefix_in_transaction", abort_after_sweep)
+            with pytest.raises(Exception, match="abort after file sweep"):
+                await memory.delete_bank(dst, request_context=request_context, _expected_internal_id=str(owner))
+        assert await _documents(memory, dst, request_context) == ["doc-1"]
+        assert bytes(await storage.retrieve(key)) == b"partial"
+
+        async with asyncpg.create_pool(pg0_db_url, min_size=1, max_size=1, init=pool._init) as single:
+            with monkeypatch.context() as limits:
+                limits.setattr(memory, "_pool", single)
+                limits.setattr(backend, "_pool", single)
+                await asyncio.wait_for(memory.execute_task({**crashed.task, "_retry_count": 1}), timeout=15)
+        assert await _documents(memory, dst, request_context) == ["doc-1", "doc-2"]
+        with pytest.raises(FileNotFoundError):
+            await storage.retrieve(key)
     finally:
         await memory.delete_bank(src, request_context=request_context)
         await memory.delete_bank(dst, request_context=request_context)

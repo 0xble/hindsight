@@ -2364,7 +2364,7 @@ class MemoriesExtension(Extension, ABC):
         tag_groups: list | None = None,
     ) -> dict[str, list[dict[str, str]]]:
         """Hydrate inherited labels only from sources visible in the supplied scope."""
-        if tags or tag_groups:
+        if tag_filter_active(tags, tags_match, tag_groups):
             # Older stores cannot prove which source contributed a label.
             return {}
         return await self.entity_map_for_units(conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids)
