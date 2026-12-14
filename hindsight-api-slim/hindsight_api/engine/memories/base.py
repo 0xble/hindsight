@@ -2749,17 +2749,23 @@ class MemoriesExtension(Extension, ABC):
         """
 
     @abstractmethod
-    async def get_memory_unit(
-        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: "list[TagGroup] | None" = None
-    ) -> dict[str, Any] | None:
+    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id: str, unit_id: str) -> dict[str, Any] | None:
         """One memory rendered for the curation detail view, or ``None``.
 
         Carries ``"attachment_ids"`` on the same terms as :meth:`list_memory_units`.
-        Resolve source facts and their IDs only within this bank and ``tag_groups``.
+        Resolve source facts and their IDs only within this bank.
         """
 
+    async def scoped_get_memory_unit(
+        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: "list[TagGroup] | None"
+    ) -> dict[str, Any] | None:
+        """Legacy stores cannot prove nested facts are visible, so hide scoped details."""
+        if tag_groups:
+            return None
+        return await self.get_memory_unit(conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id)
+
     async def get_memory_units(
-        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str], tag_groups: "list[TagGroup] | None" = None
+        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str]
     ) -> dict[str, dict[str, Any]]:
         """Several memories rendered as :meth:`get_memory_unit` renders one, keyed by id. An id
         with no memory is left out.
@@ -2767,11 +2773,24 @@ class MemoriesExtension(Extension, ABC):
         This default reads them one at a time. A store whose reads are round trips should override
         it to read the whole set at once.
         """
+        return await self.scoped_get_memory_units(
+            conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids, tag_groups=None
+        )
+
+    async def scoped_get_memory_units(
+        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str], tag_groups: "list[TagGroup] | None"
+    ) -> dict[str, dict[str, Any]]:
+        """Use the same visibility contract for every detail in a batch."""
         found: dict[str, dict[str, Any]] = {}
         for unit_id in unit_ids:
-            unit = await self.get_memory_unit(
-                conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups
-            )
+            if tag_groups:
+                unit = await self.scoped_get_memory_unit(
+                    conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups
+                )
+            else:
+                unit = await self.get_memory_unit(
+                    conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id
+                )
             if unit is not None:
                 found[unit_id] = unit
         return found

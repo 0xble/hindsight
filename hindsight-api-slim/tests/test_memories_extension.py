@@ -514,7 +514,7 @@ class InMemoryMemories(MemoriesExtension):
             ordered = [row for row in ordered if row.document_id == kwargs["document_id"]]
         return {"items": ordered[offset : offset + limit], "total": len(ordered), "limit": limit, "offset": offset}
 
-    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id, unit_id, tag_groups=None):
+    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id, unit_id):
         row = self.rows.get(str(unit_id))
         return None if row is None else {"id": row.unit_id, "text": row.text, "fact_type": row.fact_type}
 
@@ -1380,6 +1380,50 @@ async def test_engine_recall_routes_search_through_store(memory, request_context
     await memory.ensure_bank_profile("seam-bank", request_context=request_context)  # see #4175 above
     await memory.recall_async("seam-bank", "anything at all", request_context=request_context)
     assert "search" in store.calls  # the semantic/bm25 arm went through the interface, not SQL
+
+
+async def test_legacy_store_detail_reads(memory, request_context, restore_default_store, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    store = InMemoryMemories({})
+    set_memories(store)
+    bank = "legacy-detail"
+    await memory.ensure_bank_profile(bank, request_context=request_context)
+    uid = (await _seed(store, bank, text="legacy", fact_type="world"))[0]
+    assert (await memory.get_memory_unit(bank, uid, request_context=request_context))["text"] == "legacy"
+    assert (await memory.get_memory_units(bank, [uid], request_context=request_context)).items[uid]["text"] == "legacy"
+
+    # A legacy store cannot attest to the visibility of nested facts.
+    monkeypatch.setattr(memory, "_authorize_bank_read", AsyncMock(return_value=[{"tags": ["allowed"]}]))
+    monkeypatch.setattr(store, "get_memory_unit", AsyncMock(side_effect=AssertionError("unscoped read")))
+    assert await memory.get_memory_unit(bank, uid, request_context=request_context) is None
+    assert (await memory.get_memory_units(bank, [uid], request_context=request_context)).missing == [uid]
+
+
+async def test_legacy_store_document_page(memory, request_context, restore_default_store):
+    class LegacyStore(InMemoryMemories):
+        async def list_documents_page(
+            self,
+            *,
+            backend,
+            fq_table,
+            bank_id,
+            search_query,
+            tags,
+            tags_match,
+            tag_groups,
+            time_field,
+            start_date,
+            end_date,
+            limit,
+            offset,
+        ):
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+
+    set_memories(LegacyStore({}))
+    await memory.ensure_bank_profile("legacy-page", request_context=request_context)
+    page = await memory.list_documents("legacy-page", offset=3, request_context=request_context)
+    assert page["offset"] == 3
 
 
 async def test_engine_list_memory_units_routes_through_store(memory, request_context, restore_default_store):

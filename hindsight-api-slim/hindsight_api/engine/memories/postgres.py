@@ -727,8 +727,13 @@ class PostgresMemories(MemoriesExtension):
             offset=offset,
         )
 
-    async def get_memory_unit(
-        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: list[TagGroup] | None = None
+    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id: str, unit_id: str) -> dict[str, Any] | None:
+        return await self.scoped_get_memory_unit(
+            conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id, tag_groups=None
+        )
+
+    async def scoped_get_memory_unit(
+        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: list[TagGroup] | None
     ) -> dict[str, Any] | None:
         return await curation.get_memory_unit(
             conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups

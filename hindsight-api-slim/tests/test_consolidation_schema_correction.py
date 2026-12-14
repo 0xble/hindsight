@@ -495,7 +495,8 @@ async def test_correction_failure_counters_and_request_usage(provider, config, i
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("strict_schema", [False, True])
-async def test_missing_effect_allows_one_bounded_correction(provider, config, strict_schema):
+@pytest.mark.parametrize("entry", [{"observation_id": "PRIVATE_MALFORMED_VALUE"}, 42])
+async def test_invalid_existing_entry_allows_one_bounded_correction(provider, config, strict_schema, entry):
     config.llm_strict_schema_consolidation = strict_schema
     malformed = {
         "facts": [
@@ -504,7 +505,7 @@ async def test_missing_effect_allows_one_bounded_correction(provider, config, st
                 "kind": "lasting",
                 "adds": "no",
                 "new": [],
-                "existing": [{"observation_id": "PRIVATE_MALFORMED_VALUE"}],
+                "existing": [entry],
             }
         ]
     }

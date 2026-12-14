@@ -15103,14 +15103,20 @@ class MemoryEngine(MemoryEngineInterface):
         async with acquire_with_retry(backend) as conn:
             # The store renders the detail view — including the observation
             # history and source facts it folds in — for a normalized id.
-            unit = await get_memories().get_memory_unit(
-                conn=conn,
-                ops=self._backend.ops,
-                fq_table=fq_table,
-                bank_id=bank_id,
-                unit_id=str(memory_uuid),
-                tag_groups=tag_scope,
-            )
+            store = get_memories()
+            if tag_scope:
+                unit = await store.scoped_get_memory_unit(
+                    conn=conn,
+                    ops=backend.ops,
+                    fq_table=fq_table,
+                    bank_id=bank_id,
+                    unit_id=str(memory_uuid),
+                    tag_groups=tag_scope,
+                )
+            else:
+                unit = await store.get_memory_unit(
+                    conn=conn, ops=backend.ops, fq_table=fq_table, bank_id=bank_id, unit_id=str(memory_uuid)
+                )
         # Outside the caller's tag scope reads exactly like a missing memory (404), so the
         # answer does not confirm that the id exists.
         if tag_scope and unit is not None and not tags_satisfy_groups(unit.get("tags"), tag_scope):
@@ -15152,14 +15158,20 @@ class MemoryEngine(MemoryEngineInterface):
         async with acquire_with_retry(backend) as conn:
             # The store renders each unit exactly as GET /memories/{id} does, and reads the set in
             # one go where its reads are round trips.
-            found = await get_memories().get_memory_units(
-                conn=conn,
-                ops=self._backend.ops,
-                fq_table=fq_table,
-                bank_id=bank_id,
-                unit_ids=unit_ids,
-                tag_groups=tag_scope,
-            )
+            store = get_memories()
+            if tag_scope:
+                found = await store.scoped_get_memory_units(
+                    conn=conn,
+                    ops=backend.ops,
+                    fq_table=fq_table,
+                    bank_id=bank_id,
+                    unit_ids=unit_ids,
+                    tag_groups=tag_scope,
+                )
+            else:
+                found = await store.get_memory_units(
+                    conn=conn, ops=backend.ops, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids
+                )
         for unit_id in unit_ids:
             unit = found.get(unit_id)
             # Out of tag scope reads like missing, as in get_memory_unit.
@@ -15249,7 +15261,7 @@ class MemoryEngine(MemoryEngineInterface):
             end_date=end_date,
             limit=limit,
             offset=offset,
-            cursor=DocumentCursor.decode(cursor) if cursor else None,
+            **({"cursor": DocumentCursor.decode(cursor)} if cursor else {}),
         )
 
     async def get_observation_history(
