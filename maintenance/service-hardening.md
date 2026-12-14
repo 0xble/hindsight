@@ -150,6 +150,22 @@ it does not merge separate guard lineage into an ordinary exact twin.
 - **Regression:** `uv run --frozen pytest tests/test_retain_lock_order_deadlocks.py tests/test_chunk_storage_delete_ordering.py tests/test_memory_links_to_unit_id_concurrent_delete.py`
 - **Retire when:** The fork's accepted baseline contains v1.3.2 or later.
 
+## HINDSIGHT-014: Release integration safeguards
+
+- **Status:** Active on the v1.3.2 line. Source: [fork integration](https://github.com/0xble/hindsight/pull/167).
+- **Restore and reads:** Verify the restore marker against the locked bank row.
+  Do not clear an existing target for a legacy marker. Limit observation sources
+  and IDs to the requesting bank and tag groups on single and bulk reads.
+- **Reporting and routing:** Apply the exclusive end before bucketing memories.
+  Route `mental-models/search` without `q` to the model with that ID.
+- **Workers:** Only hand off full-bank retries to runnable full-bank operations,
+  merging refresh tags under lock. Canonicalize parent IDs and require the
+  expected nonempty child count before repairing pending status.
+- **Regression:** `uv run --frozen --extra all pytest -n2 tests/test_bank_restore_retry.py tests/test_bank_stats.py::test_stats_partial_hour tests/test_tag_scope.py::test_nested_source_scope tests/test_pages.py::TestMentalModelSearch tests/test_consolidation_retry_dedup_by_bank.py tests/test_operation_status.py`
+- **Rollback:** Hold promotion and use the previous qualified source. No data migration.
+- **Retire when:** Assess each safeguard independently against released upstream
+  using the matching regression above. Keep any guard whose regression still fails.
+
 ## HINDSIGHT-008: Worker shutdown and test-process isolation
 
 - **Status:** Active

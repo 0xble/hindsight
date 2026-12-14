@@ -514,7 +514,7 @@ class InMemoryMemories(MemoriesExtension):
             ordered = [row for row in ordered if row.document_id == kwargs["document_id"]]
         return {"items": ordered[offset : offset + limit], "total": len(ordered), "limit": limit, "offset": offset}
 
-    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id, unit_id):
+    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id, unit_id, tag_groups=None):
         row = self.rows.get(str(unit_id))
         return None if row is None else {"id": row.unit_id, "text": row.text, "fact_type": row.fact_type}
 
@@ -773,7 +773,9 @@ class InMemoryMemories(MemoriesExtension):
         # A store that carries links inline has no join table to tally.
         return {"temporal": 0, "semantic": 0, "causal": 0}
 
-    async def memories_timeseries(self, *, conn, fq_table, bank_id, time_field, trunc, since, tag_groups=None):
+    async def memories_timeseries(
+        self, *, conn, fq_table, bank_id, time_field, trunc, since, end=None, tag_groups=None
+    ):
         self.calls.append("memories_timeseries")
         return []
 

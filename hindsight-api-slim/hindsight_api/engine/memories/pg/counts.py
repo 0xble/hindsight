@@ -160,6 +160,7 @@ async def memories_timeseries(
     time_field: str,
     trunc: str,
     since: datetime,
+    end: datetime | None = None,
     tag_groups: list[TagGroup] | None = None,
 ) -> list[dict[str, Any]]:
     """Memories bucketed by ``time_field`` (truncated to ``trunc``) and fact_type.
@@ -175,7 +176,9 @@ async def memories_timeseries(
     # only the window through `(bank_id, updated_at DESC)` instead of scanning the whole
     # table (#6950). It does not hold for the COALESCE'd event-time fields.
     window = f"{bucket_expr} >= $2 AND updated_at >= $2" if time_field == "created_at" else f"{bucket_expr} >= $2"
-    groups = build_tag_groups_where_clause(tag_groups, 3)
+    if end is not None:
+        window += f" AND {bucket_expr} < $3"
+    groups = build_tag_groups_where_clause(tag_groups, 4 if end is not None else 3)
     rows = await conn.fetch(
         f"""
         SELECT date_trunc('{trunc}', {bucket_expr} AT TIME ZONE 'UTC') AS bucket,
@@ -187,6 +190,7 @@ async def memories_timeseries(
         """,
         bank_id,
         since,
+        *([end] if end is not None else []),
         *groups.params,
     )
     return [{"bucket": r["bucket"], "fact_type": r["fact_type"], "count": r["count"]} for r in rows]

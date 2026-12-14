@@ -552,7 +552,7 @@ class _CarryingStore(InMemoryMemories):
         items = [self._render(row) for row in self.rows.values()]
         return {"items": items[offset : offset + limit], "total": len(items), "limit": limit, "offset": offset}
 
-    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id, unit_id):
+    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id, unit_id, tag_groups=None):
         row = self.rows.get(str(unit_id))
         return None if row is None else self._render(row)
 

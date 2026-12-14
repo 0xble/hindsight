@@ -2308,6 +2308,17 @@ async def test_store_written_before_rename_still_serves_pages():
 class TestMentalModelSearch:
     """`/mental-models/search` is page search over every mental model, standalone ones included."""
 
+    async def test_search_id_detail(self, api_client, memory, kb_bank, request_context):
+        bank, _ = kb_bank
+        await memory.create_mental_model(
+            bank, "Search", "What?", "Answer", mental_model_id="search", request_context=request_context
+        )
+        response = await api_client.get(
+            f"/v1/default/banks/{_enc(bank)}/mental-models/search", params={"detail": "metadata"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == "search"
+
     async def test_finds_standalone_and_page_backed_models(self, api_client, memory, kb_bank, request_context):
         bank_id, ids = kb_bank
         standalone = await memory.create_mental_model(

@@ -946,3 +946,35 @@ def test_every_validated_bank_operation_takes_a_stance_on_scoped_callers():
         if not any(isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name == name for fn in engine.body)
     ]
     assert stale == [], f"_UNSCOPED_BY_DESIGN names methods that no longer exist: {stale}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.memory_backend_incompatible
+async def test_nested_source_scope(memory, scoped_bank, request_context):
+    pool = await memory._get_pool()
+    rows = await pool.fetch("SELECT id,text FROM memory_units WHERE bank_id=$1 AND fact_type='world'", scoped_bank)
+    private, rule, obs = [
+        next(r["id"] for r in rows if term in r["text"]) for term in ("interviewing", "Fridays", "latency")
+    ]
+    other = f"other-{uuid.uuid4().hex[:8]}"
+    try:
+        await memory.retain_batch_async(
+            bank_id=other,
+            contents=[{"content": "Dave lives in Rome.", "tags": ["user:dan"]}],
+            request_context=request_context,
+        )
+        foreign = await pool.fetchval("SELECT id FROM memory_units WHERE bank_id=$1 AND fact_type='world'", other)
+        assert foreign is not None
+        await pool.execute(
+            "UPDATE memory_units SET fact_type='observation', source_memory_ids=$1 WHERE id=$2",
+            [private, rule, foreign],
+            obs,
+        )
+        dan = RequestContext(api_key="dan")
+        single = await memory.get_memory_unit(scoped_bank, str(obs), request_context=dan)
+        bulk = await memory.get_memory_units(scoped_bank, [str(obs)], request_context=dan)
+        for unit in (single, bulk.items[str(obs)]):
+            assert unit["source_memory_ids"] == [str(rule)]
+            assert [s["id"] for s in unit["source_memories"]] == [str(rule)]
+    finally:
+        await memory.delete_bank(other, request_context=request_context)

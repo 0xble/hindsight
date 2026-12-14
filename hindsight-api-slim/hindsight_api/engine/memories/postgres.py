@@ -614,6 +614,7 @@ class PostgresMemories(MemoriesExtension):
         time_field: str,
         trunc: str,
         since: datetime,
+        end: datetime | None = None,
         tag_groups: list[TagGroup] | None = None,
     ) -> list[dict[str, Any]]:
         return await counts.memories_timeseries(
@@ -623,6 +624,7 @@ class PostgresMemories(MemoriesExtension):
             time_field=time_field,
             trunc=trunc,
             since=since,
+            end=end,
             tag_groups=tag_groups,
         )
 
@@ -725,9 +727,11 @@ class PostgresMemories(MemoriesExtension):
             offset=offset,
         )
 
-    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id: str, unit_id: str) -> dict[str, Any] | None:
+    async def get_memory_unit(
+        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: list[TagGroup] | None = None
+    ) -> dict[str, Any] | None:
         return await curation.get_memory_unit(
-            conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id
+            conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups
         )
 
     # -- curation archive --

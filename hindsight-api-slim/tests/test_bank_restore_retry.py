@@ -91,19 +91,32 @@ async def _crash_a_restore(
 @pytest.mark.asyncio
 @pytest.mark.memory_backend_incompatible
 @pytest.mark.parametrize("bank_config", [True, False], ids=["with-config", "without-config"])
+@pytest.mark.parametrize("race", [False, True])
 async def test_a_retry_leaves_alone_a_bank_that_took_the_id_after_the_crash(
-    memory, request_context, monkeypatch, bank_config
+    memory, request_context, monkeypatch, bank_config, race
 ):
     src = _bank("retry-src")
     dst = _bank("retry-dst")
     try:
         task = (await _crash_a_restore(memory, monkeypatch, request_context, src, dst, bank_config=bank_config)).task
 
-        # Before the retry runs, someone deletes the leftovers and the id is taken again.
-        await memory.delete_bank(dst, request_context=request_context)
-        await memory.retain_async(
-            bank_id=dst, content="Dave lives in Rome.", document_id="dave", request_context=request_context
-        )
+        delete = memory.delete_bank
+
+        async def replace():
+            await delete(dst, request_context=request_context)
+            await memory.retain_async(
+                bank_id=dst, content="Dave lives in Rome.", document_id="dave", request_context=request_context
+            )
+
+        async def replace_before_lock(*args, **kwargs):
+            monkeypatch.setattr(memory, "delete_bank", delete)
+            await replace()
+            return await delete(*args, **kwargs)
+
+        if race:
+            monkeypatch.setattr(memory, "delete_bank", replace_before_lock)
+        else:
+            await replace()
 
         # The retry, as the worker runs it. It must not delete the bank that is there now,
         # and since that refusal repeats on every run, it fails the operation instead of
@@ -121,9 +134,8 @@ async def test_a_retry_leaves_alone_a_bank_that_took_the_id_after_the_crash(
 
 @pytest.mark.asyncio
 @pytest.mark.memory_backend_incompatible
-async def test_a_marker_without_the_internal_id_still_starts_over(memory, request_context, monkeypatch):
-    """An operation that crashed before the upgrade carries only the bank id. Its retry keeps
-    the old behaviour rather than refusing its own leftovers."""
+async def test_a_marker_without_the_internal_id_cannot_authorize_deletion(memory, request_context, monkeypatch):
+    """A public bank id alone does not prove ownership."""
     src = _bank("retry-src")
     dst = _bank("retry-dst")
     try:
@@ -138,12 +150,11 @@ async def test_a_marker_without_the_internal_id_still_starts_over(memory, reques
                 uuid.UUID(task["operation_id"]),
             )
 
-        result = await memory.import_bank_async(
-            archive, request_context, target_bank_id=dst, operation_id=task["operation_id"]
-        )
-
-        assert result.documents_imported == 2
-        assert await _documents(memory, dst, request_context) == ["doc-1", "doc-2"]
+        with pytest.raises(ValueError, match="already exists"):
+            await memory.import_bank_async(
+                archive, request_context, target_bank_id=dst, operation_id=task["operation_id"]
+            )
+        assert await _documents(memory, dst, request_context) == ["doc-1"]
     finally:
         await memory.delete_bank(src, request_context=request_context)
         await memory.delete_bank(dst, request_context=request_context)

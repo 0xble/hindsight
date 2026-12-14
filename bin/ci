@@ -132,6 +132,13 @@ PATCH_REGRESSIONS=(
   tests/test_worker_retry_knobs.py
   tests/test_content_policy_refusal_permanent.py
   tests/test_operation_status.py
+  tests/test_bank_restore_retry.py
+  tests/test_bank_stats.py::test_stats_partial_hour
+  tests/test_consolidation_retry_dedup_by_bank.py
+  tests/test_pages.py::TestMentalModelSearch
+  tests/test_tag_scope.py::test_nested_source_scope
+  tests/test_chunk_storage_delete_ordering.py
+  tests/test_memory_links_to_unit_id_concurrent_delete.py
   tests/test_response_schema_validation.py
   tests/test_consolidation_schema_correction.py
   tests/test_consolidation_fork_verdict_contract.py

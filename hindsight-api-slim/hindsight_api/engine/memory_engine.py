@@ -5664,8 +5664,10 @@ class MemoryEngine(MemoryEngineInterface):
                         # neither the failure webhook nor a 'failed' row (#5434).
                         bank_id_for_dedup = task_dict.get("bank_id", "")
                         superseded_by = (
-                            await self._find_other_pending_consolidation(
+                            await self._supersede_consolidation_if_covered(
                                 bank_id=bank_id_for_dedup,
+                                task=task_dict,
+                                error_message=error_message,
                                 operation_id=operation_id,
                             )
                             if bank_id_for_dedup
@@ -5677,7 +5679,6 @@ class MemoryEngine(MemoryEngineInterface):
                                 f"transient error; consolidation {superseded_by} is already pending for "
                                 f"this bank — skipping retry, marking superseded."
                             )
-                            await self._mark_operation_superseded(operation_id, superseded_by, error_message)
                             return
 
                         # Fire failure webhook (non-transactional — operation not yet marked failed;
@@ -9781,27 +9782,12 @@ class MemoryEngine(MemoryEngineInterface):
                         f"SELECT result_metadata FROM {operations} WHERE operation_id = $1", uuid.UUID(operation_id)
                     )
                 )
-            # Only a bank this operation created, and only if it is still there (someone
-            # may have deleted the leftovers by hand before the retry ran). The id alone does
-            # not say that: the leftovers may have been deleted and the id taken by another
-            # bank since, which this retry would then delete as its own. So the marker also
-            # carries the bank row's internal_id, minted per row, and the bank must still have
-            # it. A marker without one comes from an operation that crashed before this check
-            # existed, and keeps the old id-only behaviour.
+            # Public IDs are reusable. Legacy markers cannot prove ownership, so leave
+            # an existing target for the normal import conflict check.
             marker = metadata or {}
-            if marker.get("restored_bank_id") == bank_id:
-                async with acquire_with_retry(backend) as conn:
-                    current_internal_id = await conn.fetchval(
-                        f"SELECT internal_id FROM {fq_table('banks')} WHERE bank_id = $1", bank_id
-                    )
-                marked_internal_id = marker.get("restored_bank_internal_id")
-                if current_internal_id is not None and (
-                    marked_internal_id is None or str(current_internal_id) == marked_internal_id
-                ):
-                    logger.info(
-                        "[transfer] Retrying operation %s: discarding partial restore of %s", operation_id, bank_id
-                    )
-                    await self.delete_bank(bank_id, request_context=request_context)
+            expected_id = marker.get("restored_bank_internal_id")
+            if marker.get("restored_bank_id") == bank_id and expected_id:
+                await self.delete_bank(bank_id, request_context=request_context, _expected_internal_id=expected_id)
 
             async def on_bank_created(conn: Any) -> None:
                 # Same transaction as the bank row, after the restore checked the row is its own.
@@ -12966,6 +12952,7 @@ class MemoryEngine(MemoryEngineInterface):
         # A knowledge bank is deleted through here for its rows, but it answers to the validator's
         # knowledge-bank hooks (run by the knowledge service), never to the memory-bank ones.
         _knowledge_bank: bool = False,
+        _expected_internal_id: str | None = None,
     ) -> dict[str, int]:
         """
         Delete all data for a specific agent (multi-tenant cleanup).
@@ -13037,9 +13024,13 @@ class MemoryEngine(MemoryEngineInterface):
                     # bank delete could hold its documents while waiting for the
                     # bank row held by a concurrent document delete.
                     bank_row = await conn.fetchrow(
-                        f"SELECT bank_id FROM {fq_table('banks')} WHERE bank_id = $1 FOR NO KEY UPDATE",
+                        f"SELECT bank_id, internal_id FROM {fq_table('banks')} WHERE bank_id = $1 FOR NO KEY UPDATE",
                         bank_id,
                     )
+                    if _expected_internal_id is not None and (
+                        bank_row is None or str(bank_row["internal_id"]) != _expected_internal_id
+                    ):
+                        return {"bank_deleted": False}
                     bank_present = bank_row is not None
                     from .memories import get_memories as _get_memories_for_delete
                     from .memories.base import BankContentCounts, TypedMemoryScope
@@ -15081,6 +15072,7 @@ class MemoryEngine(MemoryEngineInterface):
                 fq_table=fq_table,
                 bank_id=bank_id,
                 unit_id=str(memory_uuid),
+                tag_groups=tag_scope,
             )
         # Outside the caller's tag scope reads exactly like a missing memory (404), so the
         # answer does not confirm that the id exists.
@@ -15129,6 +15121,7 @@ class MemoryEngine(MemoryEngineInterface):
                 fq_table=fq_table,
                 bank_id=bank_id,
                 unit_ids=unit_ids,
+                tag_groups=tag_scope,
             )
         for unit_id in unit_ids:
             unit = found.get(unit_id)
@@ -18695,6 +18688,7 @@ class MemoryEngine(MemoryEngineInterface):
                 time_field="mentioned_at",
                 trunc="hour",
                 since=start,
+                end=end,
                 tag_groups=tag_scope,
             )
             aggregates = await get_memories().stats_summary(
@@ -24012,7 +24006,7 @@ class MemoryEngine(MemoryEngineInterface):
                         ORDER BY (result_metadata->>'sub_batch_index')::int
                         """,
                         bank_id,
-                        json.dumps({"parent_operation_id": operation_id}),
+                        json.dumps({"parent_operation_id": str(op_uuid)}),
                     )
 
                     # Build child operations list and check if parent status needs updating
@@ -24020,7 +24014,8 @@ class MemoryEngine(MemoryEngineInterface):
                     # A worker never claims the parent itself, only its sub-batches: the batch
                     # started when the first of them did.
                     started_at = None
-                    all_done = True
+                    expected = result_metadata.get("num_sub_batches")
+                    all_done = bool(child_rows) and len(child_rows) == expected
                     any_failed = False
 
                     for child_row in child_rows:
@@ -24787,41 +24782,56 @@ class MemoryEngine(MemoryEngineInterface):
             )
         return [dict(row) for row in rows]
 
-    async def _find_other_pending_consolidation(
-        self,
-        *,
-        bank_id: str,
-        operation_id: str,
+    async def _supersede_consolidation_if_covered(
+        self, *, bank_id: str, operation_id: str, task: dict[str, Any], error_message: str
     ) -> str | None:
-        """Return the id of a consolidation op other than ``operation_id`` that is
-        ``pending`` for ``bank_id``, or None.
-
-        Used by the task-retry path to skip retrying a transient consolidation
-        failure when another pending op already covers the same bank — the other
-        op will process the same unconsolidated rows when it runs.
-
-        A check failure (DB hiccup) returns None so the caller proceeds
-        with the normal retry path rather than swallowing a real failure.
-        """
+        """Hand off a full-bank retry and refresh obligations before a worker can claim its successor."""
+        if task.get("observation_scopes") is not None:
+            return None
         backend = await self._get_backend()
+        operations = fq_table("async_operations")
         try:
-            async with acquire_with_retry(backend) as conn:
-                existing = await conn.fetchval(
-                    f"""
-                    SELECT operation_id FROM {fq_table("async_operations")}
-                    WHERE bank_id = $1
-                      AND operation_type = 'consolidation'
-                      AND status = 'pending'
-                      AND operation_id != $2
-                    LIMIT 1
-                    """,
+            async with acquire_with_retry(backend) as conn, conn.transaction():
+                rows = await conn.fetch(
+                    f"""SELECT operation_id, task_payload FROM {operations}
+                    WHERE bank_id = $1 AND operation_type = 'consolidation'
+                      AND status = 'pending' AND operation_id != $2 AND task_payload IS NOT NULL
+                    ORDER BY operation_id FOR UPDATE SKIP LOCKED""",
                     bank_id,
                     uuid.UUID(operation_id),
                 )
-            return str(existing) if existing is not None else None
+                for row in rows:
+                    payload = conn.parse_json(row["task_payload"]) or {}
+                    successor = str(row["operation_id"])
+                    if (
+                        payload.get("type") != "consolidation"
+                        or payload.get("bank_id") != bank_id
+                        or payload.get("operation_id") != successor
+                        or payload.get("observation_scopes") is not None
+                    ):
+                        continue
+                    if task.get("pending_refresh_tags"):
+                        payload["pending_refresh_tags"] = sorted(
+                            set(payload.get("pending_refresh_tags") or []) | set(task["pending_refresh_tags"])
+                        )
+                        await conn.execute(
+                            f"UPDATE {operations} SET task_payload = $1::jsonb, updated_at = now() WHERE operation_id = $2",
+                            json.dumps(payload),
+                            row["operation_id"],
+                        )
+                    await conn.execute(
+                        f"UPDATE {operations} "
+                        f"SET status = 'cancelled', error_message = $2, updated_at = NOW(), completed_at = NOW(), "
+                        f"result_metadata = COALESCE(result_metadata, '{{}}'::jsonb) || $3::jsonb "
+                        f"WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')",
+                        uuid.UUID(operation_id),
+                        error_message[:5000],
+                        json.dumps({"superseded_by": successor}),
+                    )
+                    return successor
         except Exception as e:
-            logger.warning(f"Failed to check for other pending consolidation ops for bank {bank_id}: {e}")
-            return None
+            logger.warning(f"Failed to hand off consolidation for bank {bank_id}: {e}")
+        return None
 
     async def _supersede_by_newer_retain_of_same_document(self, operation_id: str) -> str | None:
         """The completed retain of the same document submitted after ``operation_id``, if any.
@@ -24856,25 +24866,6 @@ class MemoryEngine(MemoryEngineInterface):
                 json.dumps({"superseded_by": str(newer)}),
             )
         return str(newer)
-
-    async def _mark_operation_superseded(self, operation_id: str, superseded_by: str, error_message: str) -> None:
-        """Close an op whose work another pending op will do, without calling it a failure.
-
-        Ends as 'cancelled' (not 'failed') so monitors on failed operations stay quiet,
-        with ``result_metadata.superseded_by`` naming the op that covers it and the
-        transient error kept for diagnosis (issue #5434). Never overwrites a terminal row.
-        """
-        backend = await self._get_backend()
-        async with acquire_with_retry(backend) as conn:
-            await conn.execute(
-                f"UPDATE {fq_table('async_operations')} "
-                f"SET status = 'cancelled', error_message = $2, updated_at = NOW(), completed_at = NOW(), "
-                f"result_metadata = COALESCE(result_metadata, '{{}}'::jsonb) || $3::jsonb "
-                f"WHERE operation_id = $1 AND status NOT IN ('completed', 'failed', 'cancelled', 'skipped')",
-                uuid.UUID(operation_id),
-                error_message[:5000],
-                json.dumps({"superseded_by": superseded_by}),
-            )
 
     async def _submit_async_operation(
         self,

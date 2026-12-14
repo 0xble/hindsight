@@ -2625,9 +2625,12 @@ class MemoriesExtension(Extension, ABC):
         time_field: str,
         trunc: str,
         since: datetime,
+        end: datetime | None = None,
         tag_groups: "list[TagGroup] | None" = None,
     ) -> list[dict[str, Any]]:
         """``[{"bucket": datetime, "fact_type": str, "count": int}]`` since ``since``.
+
+        Apply the optional exclusive ``end`` before bucketing events.
 
         Memories bucketed by ``time_field`` truncated to ``trunc`` (minute / hour /
         day) on UTC boundaries, broken down by fact_type — the caller fills the
@@ -2734,14 +2737,17 @@ class MemoriesExtension(Extension, ABC):
         """
 
     @abstractmethod
-    async def get_memory_unit(self, *, conn, ops, fq_table, bank_id: str, unit_id: str) -> dict[str, Any] | None:
+    async def get_memory_unit(
+        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: "list[TagGroup] | None" = None
+    ) -> dict[str, Any] | None:
         """One memory rendered for the curation detail view, or ``None``.
 
         Carries ``"attachment_ids"`` on the same terms as :meth:`list_memory_units`.
+        Resolve source facts and their IDs only within this bank and ``tag_groups``.
         """
 
     async def get_memory_units(
-        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str]
+        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str], tag_groups: "list[TagGroup] | None" = None
     ) -> dict[str, dict[str, Any]]:
         """Several memories rendered as :meth:`get_memory_unit` renders one, keyed by id. An id
         with no memory is left out.
@@ -2751,7 +2757,9 @@ class MemoriesExtension(Extension, ABC):
         """
         found: dict[str, dict[str, Any]] = {}
         for unit_id in unit_ids:
-            unit = await self.get_memory_unit(conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id)
+            unit = await self.get_memory_unit(
+                conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups
+            )
             if unit is not None:
                 found[unit_id] = unit
         return found

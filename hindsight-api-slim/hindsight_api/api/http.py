@@ -6926,19 +6926,16 @@ def _register_routes(app: FastAPI):
         except Exception as e:
             raise _internal_error(e, f"GET /v1/default/banks/{bank_id}/mental-models")
 
-    @app.get(
-        "/v1/default/banks/{bank_id}/mental-models/search",
-        response_model=MentalModelSearchResponse,
-        summary="Hybrid search over mental models (BM25 + vector)",
-        description=(
-            "Hybrid search across all of a bank's mental models, including the ones that back pages: "
-            "a full-text (BM25) match and a vector-similarity match, Reciprocal-Rank-Fusion fused. "
-            "No reranker — tuned for latency."
-        ),
-        operation_id="search_mental_models",
-        tags=["Mental Models"],
-        responses=_BANK_NOT_FOUND_RESPONSES,
-    )
+    class MentalModelSearchRoute(UnknownParamsRoute):
+        def matches(self, scope):
+            from starlette.routing import Match
+
+            match, child = super().matches(scope)
+            # Without q, let the detail route resolve the valid custom ID "search".
+            if match == Match.FULL and "q" not in Request(scope).query_params:
+                return Match.NONE, {}
+            return match, child
+
     async def api_search_mental_models(
         http_request: Request,
         bank_id: str,
@@ -6970,6 +6967,23 @@ def _register_routes(app: FastAPI):
             raise
         except Exception as e:
             raise _internal_error(e, f"GET /v1/default/banks/{bank_id}/mental-models/search")
+
+    app.router.add_api_route(
+        "/v1/default/banks/{bank_id}/mental-models/search",
+        api_search_mental_models,
+        methods=["GET"],
+        route_class_override=MentalModelSearchRoute,
+        response_model=MentalModelSearchResponse,
+        summary="Hybrid search over mental models (BM25 + vector)",
+        description=(
+            "Hybrid search across all of a bank's mental models, including the ones that back pages: "
+            "a full-text (BM25) match and a vector-similarity match, Reciprocal-Rank-Fusion fused. "
+            "No reranker — tuned for latency."
+        ),
+        operation_id="search_mental_models",
+        tags=["Mental Models"],
+        responses=_BANK_NOT_FOUND_RESPONSES,
+    )
 
     @app.get(
         "/v1/default/banks/{bank_id}/mental-models/{mental_model_id}",

@@ -316,7 +316,9 @@ async def list_memory_units(
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
-async def get_memory_unit(*, conn, ops, fq_table, bank_id: str, unit_id: str) -> dict[str, Any] | None:
+async def get_memory_unit(
+    *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: list[TagGroup] | None = None
+) -> dict[str, Any] | None:
     """
     Get a single memory unit by ID.
 
@@ -401,18 +403,22 @@ async def get_memory_unit(*, conn, ops, fq_table, bank_id: str, unit_id: str) ->
 
     if row["fact_type"] == "observation" and row["source_memory_ids"]:
         source_ids = row["source_memory_ids"]
-        result["source_memory_ids"] = [str(sid) for sid in source_ids]
+        groups = build_tag_groups_where_clause(tag_groups, 3)
 
         # Fetch source memories
         source_rows = await conn.fetch(
             f"""
             SELECT id, text, fact_type, context, occurred_start, mentioned_at
             FROM {fq_table("memory_units")}
-            WHERE id = ANY($1::uuid[])
+            WHERE id = ANY($1::uuid[]) AND bank_id = $2 {groups.sql}
             ORDER BY mentioned_at DESC NULLS LAST
             """,
             source_ids,
+            bank_id,
+            *groups.params,
         )
+        visible = {str(r["id"]) for r in source_rows}
+        result["source_memory_ids"] = [str(sid) for sid in source_ids if str(sid) in visible]
         result["source_memories"] = [
             {
                 "id": str(r["id"]),

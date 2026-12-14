@@ -755,3 +755,30 @@ async def test_bank_stats_counts_entity_links_per_unit(api_client, memory, test_
         assert response.json()["links_by_link_type"]["entity"] == 144
     finally:
         await api_client.delete(f"/v1/default/banks/{test_bank_id}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.memory_backend_incompatible
+async def test_stats_partial_hour(memory, test_bank_id, request_context):
+    start = datetime(2025, 1, 1, 10, tzinfo=timezone.utc)
+    try:
+        pool = await memory._get_pool()
+        await pool.execute("INSERT INTO banks (bank_id, name) VALUES ($1, $1) ON CONFLICT DO NOTHING", test_bank_id)
+        for minute in (15, 45):
+            await pool.execute(
+                "INSERT INTO memory_units (id, bank_id, text, fact_type, event_date, mentioned_at) VALUES ($1,$2,'Event','world',$3,$3)",
+                uuid.uuid4(),
+                test_bank_id,
+                start + timedelta(minutes=minute),
+            )
+        for minute in (30, 45, 46):
+            result = await memory.get_stats_summary(
+                bank_id=test_bank_id,
+                start=start,
+                end=start + timedelta(minutes=minute),
+                request_context=request_context,
+            )
+            assert len(result.hours) == 1
+            assert result.hours[0].world == (2 if minute > 45 else 1)
+    finally:
+        await memory.delete_bank(test_bank_id, request_context=request_context)
