@@ -60,7 +60,6 @@ import {
   Check,
   ChevronsUpDown,
   Plus,
-  FileText,
   Moon,
   Sun,
   Github,
@@ -71,8 +70,9 @@ import {
   ChevronRight,
   LogOut,
   Copy,
-  Globe,
   MoreHorizontal,
+  Languages,
+  Type,
 } from "lucide-react";
 import { Spinner } from "@/components/ui/spinner";
 import { toast } from "sonner";
@@ -92,6 +92,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
 import { BANKS_PAGE_SIZE, type BankInfo } from "@/lib/bank-context";
+import { WrappedButton } from "./wrapped";
+import { FEATURE_ICONS } from "@/lib/feature-icons";
 
 function formatCompact(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 1)}M`;
@@ -993,13 +995,17 @@ function BankSelectorInner({ kind = "memory", knowledgeBankId }: BankSelectorPro
         {/* Spacer */}
         <div className="hidden sm:block flex-1" />
 
+        <div className="ml-auto sm:ml-0">
+          <WrappedButton />
+        </div>
+
         {/* Phones: GitHub, theme, language and logout fold into one menu. */}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <Button
               variant="ghost"
               size="icon"
-              className="md:hidden h-9 w-9 shrink-0 ml-auto"
+              className="md:hidden h-9 w-9 shrink-0"
               aria-label={tNav("more")}
               title={tNav("more")}
             >
@@ -1027,7 +1033,7 @@ function BankSelectorInner({ kind = "memory", knowledgeBankId }: BankSelectorPro
             </DropdownMenuItem>
             <DropdownMenuSub>
               <DropdownMenuSubTrigger>
-                <Globe className="h-4 w-4 mr-2" />
+                <Languages className="h-4 w-4 mr-2" />
                 {localeNames[locale as Locale] ?? locale}
               </DropdownMenuSubTrigger>
               <DropdownMenuSubContent>
@@ -1138,7 +1144,7 @@ function BankSelectorInner({ kind = "memory", knowledgeBankId }: BankSelectorPro
                 </div>
                 {useTemplate && (
                   <a
-                    href="https://hindsight.vectorize.io/templates"
+                    href="https://hindsight.ai/oss/templates"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="text-xs text-muted-foreground hover:text-foreground transition-colors"
@@ -1204,7 +1210,7 @@ function BankSelectorInner({ kind = "memory", knowledgeBankId }: BankSelectorPro
               <Tabs value={docTab} onValueChange={(v) => setDocTab(v as "text" | "upload")}>
                 <TabsList className="grid w-full grid-cols-2">
                   <TabsTrigger value="text" className="flex items-center gap-2">
-                    <FileText className="h-4 w-4" />
+                    <Type className="h-4 w-4" />
                     {tAddDocument("tabText")}
                   </TabsTrigger>
                   <TabsTrigger
@@ -1307,7 +1313,7 @@ function BankSelectorInner({ kind = "memory", knowledgeBankId }: BankSelectorPro
                                     ) : (
                                       <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
                                     )}
-                                    <FileText
+                                    <FEATURE_ICONS.documents
                                       className={`h-4 w-4 shrink-0 ${hasData ? "text-primary" : "text-muted-foreground"}`}
                                     />
                                     <span className="text-sm truncate">{file.name}</span>

@@ -282,3 +282,38 @@ async def test_retry_is_indefinite(memory):
     assert cap <= delta <= cap + 10, f"At retry_count=100 expected backoff at cap (~{cap}s), got {delta:.2f}s"
 
     await _cleanup(pool, bank_id, op_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("peer", [None, {"observation_scopes": [["B"]]}, {"pending_refresh_tags": ["B"]}])
+async def test_retry_requires_runnable_covering_peer(memory, peer):
+    bank = f"retry-{uuid.uuid4().hex[:8]}"
+    current, other = uuid.uuid4(), uuid.uuid4()
+    pool = await memory._get_pool()
+    await _ensure_bank(pool, bank)
+    try:
+        await _insert_consolidation_op(pool, bank, current, "processing")
+        await _insert_consolidation_op(pool, bank, other, "pending")
+        await pool.execute(
+            "UPDATE async_operations SET task_payload = task_payload || $1::jsonb WHERE operation_id=$2",
+            json.dumps({"pending_refresh_tags": ["C"], "caller_requested": True}),
+            current,
+        )
+        await pool.execute(
+            "UPDATE async_operations SET task_payload = task_payload || $1::jsonb WHERE operation_id=$2",
+            json.dumps(peer) if peer is not None else None,
+            other,
+        )
+        task = {"type": "consolidation", "operation_id": str(current), "bank_id": bank, "pending_refresh_tags": ["A"]}
+        with patch.object(memory, "_handle_consolidation", side_effect=RuntimeError("transient")):
+            if peer is None or "observation_scopes" in peer:
+                with pytest.raises(RetryTaskAt):
+                    await memory.execute_task(task)
+            else:
+                await memory.execute_task(task)
+                raw = await pool.fetchval("SELECT task_payload FROM async_operations WHERE operation_id=$1", other)
+                payload = json.loads(raw) if isinstance(raw, str) else raw
+                assert payload["pending_refresh_tags"] == ["A", "B", "C"]
+                assert payload["caller_requested"] is True
+    finally:
+        await _cleanup(pool, bank, current, other)

@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import React, {useMemo, useState} from 'react';
 import Link from '@docusaurus/Link';
-import useBaseUrl from '@docusaurus/useBaseUrl';
+import useBaseUrl, {useBaseUrlUtils} from '@docusaurus/useBaseUrl';
 import Layout from '@theme/Layout';
 import {usePluginData} from '@docusaurus/useGlobalData';
 import IntegrationsBanner from '@site/src/components/IntegrationsBanner';
@@ -24,7 +24,7 @@ import styles from './index.module.css';
 const FEATURED_IDS = ['coding-agents', 'hermes', 'openclaw'];
 
 const SUBMIT_INTEGRATION_URL =
-  'https://github.com/vectorize-io/hindsight/issues/new?template=feature_request.yml&title=Integration%3A+';
+  'https://github.com/hindsightai/hindsight/issues/new?template=feature_request.yml&title=Integration%3A+';
 
 type IntegrationType = 'official' | 'community';
 
@@ -103,6 +103,7 @@ function IntegrationCard({
 
 export default function IntegrationsHub(): React.ReactElement {
   const [search, setSearch] = useState('');
+  const {withBaseUrl} = useBaseUrlUtils();
 
   // Which integrations have a changelog page, from the same build-time index the /changelog
   // listing uses — so a card grows a Changelog button the release after its first release,
@@ -225,7 +226,7 @@ export default function IntegrationsHub(): React.ReactElement {
               {harnesses.map((h) => (
                 <Link key={h.id} to={harnessDocLink(h)} className={styles.harnessCard}>
                   <img
-                    src={harnessIconPath(h)}
+                    src={withBaseUrl(harnessIconPath(h))}
                     alt=""
                     className={styles.compactIcon}
                     aria-hidden

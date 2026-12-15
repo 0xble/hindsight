@@ -14,8 +14,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from hindsight_api.engine.consolidation.consolidator import _build_fact_response_model
 from hindsight_api.engine.providers.openai_compatible_llm import OpenAICompatibleLLM
 from tests.ollama_stub import chat_body, ollama_stub
 
@@ -38,6 +39,51 @@ def _make_llm(base_url: str, **kwargs) -> OpenAICompatibleLLM:
         model="llama3.2",
         **kwargs,
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize(
+    "container",
+    [
+        '["incomplete"] trailing text',
+        '["accepted"],"existing":[42]}',
+        '["accepted"],"new":["replacement"]}',
+        '["accepted"],"adds":"no","adds":"yes"}',
+    ],
+)
+async def test_consolidation_rejects_partial_container_at_provider_boundary(native, container):
+    verdict = {"kind": "lasting", "adds": "yes", "existing": []}
+    content = json.dumps(
+        {
+            "facts": [
+                {**verdict, "fact_id": "F1", "new": container},
+                {**verdict, "fact_id": "F2", "new": ["valid"]},
+            ]
+        }
+    )
+    async with ollama_stub(_native_response(content)) as stub:
+        llm = _make_llm(stub.openai_base_url, ollama_num_ctx=NUM_CTX if native else None)
+        if not native:
+            llm._create_completion = AsyncMock(
+                return_value=SimpleNamespace(
+                    usage=None,
+                    choices=[
+                        SimpleNamespace(
+                            finish_reason="stop",
+                            message=SimpleNamespace(content=content, tool_calls=None, refusal=None),
+                        )
+                    ],
+                )
+            )
+        with pytest.raises(ValidationError):
+            await llm.call(
+                messages=[{"role": "user", "content": "hi"}],
+                response_format=_build_fact_response_model(["F1", "F2"]),
+                scope="consolidation",
+                max_retries=0,
+            )
+        await llm.cleanup()
 
 
 @pytest.mark.asyncio

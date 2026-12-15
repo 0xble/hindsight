@@ -101,7 +101,7 @@
       },
       "llmModel": {
         "type": "string",
-        "description": "LLM model to use (e.g. 'gpt-4o-mini', 'claude-3-5-haiku-20241022'). Used with llmProvider."
+        "description": "LLM model to use (e.g. 'gpt-6-luna', 'claude-haiku-5-5'). Used with llmProvider."
       },
       "llmApiKey": {
         "type": ["string", "object"],
@@ -263,6 +263,11 @@
       "preferObservations": {
         "type": "boolean",
         "description": "When true, recall drops raw facts already consolidated into an observation while keeping unconsolidated ones. Pair with recallTypes including raw types (e.g. ['observation', 'world', 'experience']) to surface just-retained facts before consolidation, without duplicating already-consolidated content. Default: false.",
+        "default": false
+      },
+      "recallIncludeChunks": {
+        "type": "boolean",
+        "description": "When true, hindsight_recall also returns the original text (chunk) each memory was extracted from, with its document id, so the agent can check a memory against its source. Auto-recall is unaffected. Default: false.",
         "default": false
       },
       "recallMinScores": {
@@ -449,7 +454,7 @@
     },
     "llmModel": {
       "label": "LLM Model",
-      "placeholder": "e.g. gpt-4o-mini, claude-3-5-haiku-20241022"
+      "placeholder": "e.g. gpt-6-luna, claude-haiku-5-5"
     },
     "llmApiKey": {
       "label": "LLM API Key",
@@ -567,6 +572,10 @@
     },
     "preferObservations": {
       "label": "Prefer Observations",
+      "placeholder": "false (default)"
+    },
+    "recallIncludeChunks": {
+      "label": "Recall Includes Source Text",
       "placeholder": "false (default)"
     },
     "recallMinScores": {

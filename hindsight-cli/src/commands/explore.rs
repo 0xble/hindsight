@@ -284,9 +284,9 @@ impl App {
     }
 
     fn load_documents(&mut self, bank_id: &str) -> Result<()> {
-        let response = self
-            .client
-            .list_documents(bank_id, None, Some(100), Some(0), false)?;
+        let response =
+            self.client
+                .list_documents(bank_id, None, Some(100), Some(0), None, &Default::default(), false)?;
         self.documents = rows_as_maps(&response.items)?;
 
         normalize_headered_selection(&mut self.documents_state, self.documents.len());
@@ -436,7 +436,8 @@ impl App {
         self.query_budget = match self.query_budget {
             Budget::Low => Budget::Mid,
             Budget::Mid => Budget::High,
-            Budget::High => Budget::Low,
+            // Unknown only comes from a server newer than this CLI; start the cycle over.
+            Budget::High | Budget::Unknown(_) => Budget::Low,
         };
         self.status_message = format!("Budget: {:?}", self.query_budget);
     }

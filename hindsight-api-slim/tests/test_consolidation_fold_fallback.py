@@ -95,7 +95,7 @@ async def test_exact_create_cas_miss_after_prior_create_fold_keeps_sources(memor
             ("Original twin", frozenset([second])),
         }
         assert all(row["consolidated_at"] is not None for row in stamps)
-        assert [result["action"] for result in results] == ["created", "created"]
+        assert [result["action"] for result in results] == ["merged", "created"]
     finally:
         await memory.delete_bank(bank, request_context=request_context)
 

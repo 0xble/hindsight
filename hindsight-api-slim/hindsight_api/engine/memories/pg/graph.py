@@ -390,6 +390,10 @@ def _entity_rows_for_units_sql(
     fq_table: Callable[[str], str],
     ops: Any,
     unit_ids_placeholder: int,
+    *,
+    bank_id_placeholder: int | None = None,
+    visible_source_ids_placeholder: int | None = None,
+    source_tag_sql: str = "",
 ) -> str:
     """SQL SELECT producing ``(unit_id, entity_id, canonical_name)`` rows for
     the given unit IDs.
@@ -441,6 +445,15 @@ def _entity_rows_for_units_sql(
             f"AND NOT EXISTS (SELECT 1 FROM {ue} d WHERE d.unit_id = obs.id)"
         )
 
+    if visible_source_ids_placeholder is not None:
+        inherited += f" AND src_ue.unit_id = ANY(${visible_source_ids_placeholder}::uuid[])"
+    if bank_id_placeholder is not None:
+        direct += f" AND e.bank_id = ${bank_id_placeholder}"
+        inherited += (
+            f" AND e.bank_id = ${bank_id_placeholder}"
+            f" AND EXISTS (SELECT 1 FROM {mu} WHERE id = src_ue.unit_id"
+            f" AND bank_id = ${bank_id_placeholder} {source_tag_sql})"
+        )
     return f"({direct}) UNION ({inherited})"
 
 
@@ -484,6 +497,9 @@ async def entity_map_for_units(
     fq_table: Callable[[str], str],
     bank_id: str,
     unit_ids: list[str],
+    tags: list[str] | None = None,
+    tags_match: TagsMatch = "any",
+    tag_groups: list | None = None,
 ) -> dict[str, list[dict[str, str]]]:
     """``{unit_id: [{entity_id, canonical_name}]}`` — the recall/curation shape.
 
@@ -494,16 +510,25 @@ async def entity_map_for_units(
     if not unit_ids:
         return {}
 
+    source_filter = build_tag_filter_clause(tags, tags_match, tag_groups, 3)
     rows = await conn.fetch(
-        _entity_rows_for_units_sql(fq_table, _ops_for(conn), unit_ids_placeholder=1),
+        _entity_rows_for_units_sql(
+            fq_table, _ops_for(conn), unit_ids_placeholder=1, bank_id_placeholder=2, source_tag_sql=source_filter.sql
+        ),
         _as_uuids(unit_ids),
+        bank_id,
+        *source_filter.params,
     )
     by_unit: dict[str, list[dict[str, str]]] = {}
+    # A set per unit, not a scan of its bucket per row: an observation inheriting hundreds of
+    # entities made the scan quadratic, on the event loop (#7029).
+    seen: set[tuple[str, str]] = set()
     for row in rows:
         unit_key = str(row["unit_id"])
         entity_id = str(row["entity_id"])
         bucket = by_unit.setdefault(unit_key, [])
-        if not any(existing["entity_id"] == entity_id for existing in bucket):
+        if (unit_key, entity_id) not in seen:
+            seen.add((unit_key, entity_id))
             bucket.append({"entity_id": entity_id, "canonical_name": row["canonical_name"]})
     return by_unit
 

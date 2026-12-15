@@ -150,6 +150,37 @@ it does not merge separate guard lineage into an ordinary exact twin.
 - **Regression:** `uv run --frozen pytest tests/test_retain_lock_order_deadlocks.py tests/test_chunk_storage_delete_ordering.py tests/test_memory_links_to_unit_id_concurrent_delete.py`
 - **Retire when:** The fork's accepted baseline contains v1.3.2 or later.
 
+## HINDSIGHT-014: Release integration safeguards
+
+- **Status:** Active on the v1.3.2 line. Source: [fork integration](https://github.com/0xble/hindsight/pull/167).
+- **Restore and reads:** Verify the restore marker against the locked bank row.
+  Do not clear an existing target for a legacy marker. Drop a partial restore's
+  namespace before the delete commits and frees the public ID, using that same
+  transaction for PostgreSQL file rows. Limit observation sources and IDs on
+  single, bulk and recall reads before budgeting source text. Resolve inherited
+  entity names only from visible
+  same-bank sources in detail, recall and tree reads. Keep the legacy store
+  interface callable unchanged. Stores without scoped label hydration omit
+  those labels from tagged recall and tree reads. A store without scoped detail
+  support returns no scoped single or bulk details. Unscoped detail and offset
+  pagination keep the original call signatures.
+- **Reporting and routing:** Apply the exclusive end before bucketing memories.
+  Route `mental-models/search` without `q` to the model with that ID.
+- **Workers:** Only hand off full-bank retries to runnable full-bank operations.
+  Merge the processing row's durable refresh tags and manual-drain intent into
+  the successor before cancelling it, and carry manual-drain intent through
+  normal submission deduplication. Require the complete child set before
+  repairing pending parent status and return the repaired timestamps.
+- **Consolidation replies:** Normalize only complete stringified containers.
+  Keep upstream's complete sibling recovery without letting a prefix of an
+  invalid verdict authorize writes. Reject duplicate or conflicting recovered
+  keys. Allow bounded correction for missing effects and non-object entries
+  in `facts[].existing[]` in both schema modes.
+- **Regression:** `uv run --frozen --extra all pytest -n2 tests/test_memories_extension.py::test_legacy_store_detail_reads tests/test_memories_extension.py::test_legacy_store_document_page tests/test_consolidation_schema_correction.py::test_invalid_existing_entry_allows_one_bounded_correction tests/test_bank_restore_retry.py tests/test_bank_stats.py::test_stats_partial_hour tests/test_tag_scope.py::test_nested_source_scope tests/test_pages.py::TestMentalModelSearch tests/test_consolidation_retry_dedup_by_bank.py tests/test_consolidation_multi_round_refresh_3411.py tests/test_operation_status.py tests/test_ollama_num_ctx_transport.py`
+- **Rollback:** Hold promotion and use the previous qualified source. No data migration.
+- **Retire when:** Assess each safeguard independently against released upstream
+  using the matching regression above. Keep any guard whose regression still fails.
+
 ## HINDSIGHT-008: Worker shutdown and test-process isolation
 
 - **Status:** Active

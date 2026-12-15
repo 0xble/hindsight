@@ -399,7 +399,14 @@ class MemoryReview:
 
     #: False drops the item: the memory is not stored, the observation is not written.
     keep: bool = True
-    #: The item's new tag set, replacing the one shown. None leaves the tags as they are.
+    #: The item's new tag set, replacing the one shown. ``None`` leaves the tags as they are;
+    #: ``[]`` stores the item with no tags at all.
+    #:
+    #: For a retained memory these tags are its own from then on. A later retain of the same
+    #: document that does not extract the memory again (its chunk did not change) keeps them,
+    #: and a change to the document's tags only removes the tags the document dropped and
+    #: adds the ones it gained. Clearing can widen who sees a memory: an untagged memory matches
+    #: the non-strict tag filters (``any``, ``all``) whatever tags they ask for.
     tags: list[str] | None = None
 
 
@@ -492,6 +499,7 @@ class BankReadOperation(StrEnum):
     GET_GRAPH_DATA = "get_graph_data"
     GET_KNOWLEDGE_BASE_TREE = "get_knowledge_base_tree"
     GET_KNOWLEDGE_PAGE = "get_knowledge_page"
+    GET_STATS_SUMMARY = "get_stats_summary"
     GET_MEMORIES_TIMESERIES = "get_memories_timeseries"
     GET_MEMORY_UNIT = "get_memory_unit"
     GET_MENTAL_MODEL_HISTORY = "get_mental_model_history"
@@ -511,6 +519,7 @@ class BankReadOperation(StrEnum):
     LIST_WEBHOOK_DELIVERIES = "list_webhook_deliveries"
     LIST_WEBHOOKS = "list_webhooks"
     SEARCH_KNOWLEDGE_BASE = "search_knowledge_base"
+    SEARCH_MENTAL_MODELS = "search_mental_models"
 
 
 class BankWriteOperation(StrEnum):

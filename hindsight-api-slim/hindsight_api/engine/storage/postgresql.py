@@ -326,13 +326,19 @@ class PostgreSQLFileStorage(FileStorage):
     async def delete_prefix(self, prefix: str) -> int:
         """Delete every file under ``prefix`` in PostgreSQL."""
         pool = self._pool_getter()
+        async with acquire_with_retry(pool) as conn:
+            return await self.delete_prefix_in_transaction(conn, prefix)
+
+    async def delete_prefix_in_transaction(self, conn, prefix: str, *, legacy_keys=()) -> int:
+        """Sweep an owned namespace without acquiring or committing another connection."""
         # Escape LIKE's wildcards: keys carry percent-encoded segments.
         pattern = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
-        async with acquire_with_retry(pool) as conn:
-            result = await conn.execute(
-                f"DELETE FROM {fq_table('file_storage', self._schema)} WHERE storage_key LIKE $1 ESCAPE '!'",
-                pattern,
-            )
+        result = await conn.execute(
+            f"DELETE FROM {fq_table('file_storage', self._schema)} WHERE storage_key LIKE $1 ESCAPE '!'",
+            pattern,
+        )
+        for key in legacy_keys:
+            await self._delete_with_chunks(conn, key)
         return int(result.split()[-1]) if isinstance(result, str) else 0
 
     async def exists(self, key: str) -> bool:

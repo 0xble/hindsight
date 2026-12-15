@@ -25,7 +25,7 @@ from __future__ import annotations
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
@@ -49,6 +49,7 @@ from .base import (
     DeletePredicate,
     DocumentBase,
     DocumentChunkState,
+    DocumentCursor,
     DocumentSourceUnits,
     DocumentTags,
     EntityPrunePassResult,
@@ -68,6 +69,7 @@ from .base import (
     RetainLinkCounts,
     ScanPage,
     SemanticBm25Result,
+    StatsSummaryAggregates,
     StoredMemory,
     TypedMemoryScope,
 )
@@ -487,6 +489,13 @@ class PostgresMemories(MemoriesExtension):
             conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_ids=unit_ids, when=when, failed=failed
         )
 
+    async def record_consolidation_outage(
+        self, *, conn, fq_table, bank_id: str, unit_id: str, now: datetime, min_interval: timedelta
+    ) -> int:
+        return await reads.record_consolidation_outage(
+            conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id, now=now, min_interval=min_interval
+        )
+
     async def any_memory_updated_since(
         self,
         *,
@@ -605,6 +614,7 @@ class PostgresMemories(MemoriesExtension):
         time_field: str,
         trunc: str,
         since: datetime,
+        end: datetime | None = None,
         tag_groups: list[TagGroup] | None = None,
     ) -> list[dict[str, Any]]:
         return await counts.memories_timeseries(
@@ -614,6 +624,28 @@ class PostgresMemories(MemoriesExtension):
             time_field=time_field,
             trunc=trunc,
             since=since,
+            end=end,
+            tag_groups=tag_groups,
+        )
+
+    async def stats_summary(
+        self,
+        *,
+        conn,
+        fq_table,
+        bank_id: str,
+        start: datetime,
+        end: datetime,
+        entity_limit: int,
+        tag_groups: list[TagGroup] | None = None,
+    ) -> StatsSummaryAggregates:
+        return await counts.stats_summary(
+            conn=conn,
+            fq_table=fq_store_table,
+            bank_id=bank_id,
+            start=start,
+            end=end,
+            entity_limit=entity_limit,
             tag_groups=tag_groups,
         )
 
@@ -696,8 +728,15 @@ class PostgresMemories(MemoriesExtension):
         )
 
     async def get_memory_unit(self, *, conn, ops, fq_table, bank_id: str, unit_id: str) -> dict[str, Any] | None:
+        return await self.scoped_get_memory_unit(
+            conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id, tag_groups=None
+        )
+
+    async def scoped_get_memory_unit(
+        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: list[TagGroup] | None
+    ) -> dict[str, Any] | None:
         return await curation.get_memory_unit(
-            conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id
+            conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups
         )
 
     # -- curation archive --
@@ -901,7 +940,28 @@ class PostgresMemories(MemoriesExtension):
     async def entity_map_for_units(
         self, *, conn, fq_table, bank_id: str, unit_ids: list[str]
     ) -> dict[str, list[dict[str, str]]]:
-        return await graph.entity_map_for_units(conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_ids=unit_ids)
+        return await self.scoped_entity_map_for_units(conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids)
+
+    async def scoped_entity_map_for_units(
+        self,
+        *,
+        conn,
+        fq_table,
+        bank_id: str,
+        unit_ids: list[str],
+        tags: list[str] | None = None,
+        tags_match: TagsMatch = "any",
+        tag_groups: list | None = None,
+    ) -> dict[str, list[dict[str, str]]]:
+        return await graph.entity_map_for_units(
+            conn=conn,
+            fq_table=fq_store_table,
+            bank_id=bank_id,
+            unit_ids=unit_ids,
+            tags=tags,
+            tags_match=tags_match,
+            tag_groups=tag_groups,
+        )
 
     async def resolve_entity_names(self, *, conn, fq_table, bank_id: str, entity_ids: list[str]) -> dict[str, str]:
         return await graph.resolve_entity_names(
@@ -1113,6 +1173,7 @@ class PostgresMemories(MemoriesExtension):
         end_date: datetime | None,
         limit: int,
         offset: int,
+        cursor: DocumentCursor | None = None,
     ) -> dict:
         return await documents.list_documents(
             backend=backend,
@@ -1127,6 +1188,7 @@ class PostgresMemories(MemoriesExtension):
             end_date=end_date,
             limit=limit,
             offset=offset,
+            cursor=cursor,
         )
 
     async def get_chunk_row(self, *, conn, fq_table, bank_id: str | None, chunk_id: str) -> Mapping[str, Any] | None:

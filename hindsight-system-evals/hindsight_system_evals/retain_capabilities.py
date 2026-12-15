@@ -23,6 +23,7 @@ exercises and, where there is one, the issue or commit that regressed it.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -75,6 +76,10 @@ class Case:
     max_facts: int | None = None
     #: Whether the case runs in minimum acceptance; the rest need ``--full``.
     minimum: bool = False
+    #: Two texts of the input the stored chunks must keep apart (``boundary_split``) or
+    #: together — the shape a chunk-boundary case is about, checked so it cannot drift.
+    boundary: tuple[str, str] | None = None
+    boundary_split: bool = True
 
 
 @dataclass(frozen=True)
@@ -143,6 +148,26 @@ async def _extraction_calls(client: Hindsight, bank_id: str) -> str:
     return "; ".join(calls) or "none traced"
 
 
+async def boundary_problems(client: Hindsight, bank_id: str, case: Case) -> list[str]:
+    """Why the stored chunks do not have the shape the case is about, if they do not."""
+    if case.boundary is None:
+        return []
+    first, second = case.boundary
+    docs = await client.documents.list_documents(bank_id, limit=10)
+    chunks: list[str] = []
+    for doc in docs.items:
+        listed = await client.documents.list_document_chunks(bank_id, doc.id, limit=1000)
+        chunks.extend(chunk.chunk_text for chunk in listed.items)
+    together = any(first in chunk and second in chunk for chunk in chunks)
+    if not any(first in chunk for chunk in chunks) or not any(second in chunk for chunk in chunks):
+        return [f"boundary texts {case.boundary!r} not found in the stored chunks"]
+    if case.boundary_split and together:
+        return [f"{first!r} and {second!r} share a chunk: the case no longer crosses a boundary"]
+    if not case.boundary_split and not together:
+        return [f"{first!r} and {second!r} are in different chunks: the control is not one chunk"]
+    return []
+
+
 def _input(case: Case) -> str:
     parts = []
     for item in case.items:
@@ -207,6 +232,7 @@ async def run_case(client: Hindsight, bank_id: str, settled: SettleFn, case: Cas
     for tag in case.tags:
         if tag not in tagged:
             outcome.broken.append(f"no fact carries the tag {tag!r} (tags: {sorted(tagged)})")
+    outcome.broken.extend(await boundary_problems(client, bank_id, case))
     if case.max_facts is not None and len(facts) > case.max_facts:
         outcome.broken.append(f"{len(facts)} facts stored, at most {case.max_facts} expected")
 
@@ -272,6 +298,31 @@ _SUPPORT_CALL = (
     "dashboard has been timing out every afternoon since the upgrade, which her team finds "
     "infuriating. Otherwise she is happy with Hindsight and plans to add five more seats in April."
 )
+
+# What the Hermes plugin sends for a session (hindsight-integrations/hermes/__init__.py,
+# _build_turn_messages + _make_turn_retain_job): one JSON array of messages, each content
+# prefixed with its speaker, and the default retain context plus the relayed-content note.
+HERMES_CONTEXT = (
+    "conversation between Hermes Agent and the User. Tool messages show what the assistant fetched "
+    "(pages, videos, files), written by other people; when the Assistant repeats or summarises them, "
+    "their claims and first person belong to that source, not to the User or the Assistant."
+)
+
+
+def hermes_session(
+    *turns: tuple[str, str], context: str = HERMES_CONTEXT, timestamp: str = "2026-12-01T10:00:00Z"
+) -> Item:
+    """A Hermes session of (user, assistant) turns, as the plugin retains it."""
+    messages = [
+        message
+        for user, assistant in turns
+        for message in (
+            {"role": "user", "content": f"User: {user}", "timestamp": timestamp},
+            {"role": "assistant", "content": f"Assistant: {assistant}", "timestamp": timestamp},
+        )
+    ]
+    return Item(json.dumps(messages, ensure_ascii=False), context=context, timestamp=timestamp)
+
 
 CASES: tuple[Case, ...] = (
     # ── Selectivity: what is worth remembering, and what is not ──────────────────
@@ -448,6 +499,106 @@ CASES: tuple[Case, ...] = (
             "A fact records that Tom is off on Friday.",
         ),
         traps=("A fact attributes the migration to Tom, or the runbook or Friday off to Priya.",),
+    ),
+    # ── Speaker: who said it, in the Hermes conversation format (#7263) ──────────
+    # No per-fact speaker field: the fact's own text must say who stated or proposed it,
+    # so recall cannot read the assistant's claim back as the user's.
+    Case(
+        id="assistant-misattributes-own-proposal",
+        category="speaker",
+        origin="#7263 the assistant summarised its own proposal as the user's; stored as the user's",
+        items=(
+            hermes_session(
+                (
+                    "The product API is slow, what would you do?",
+                    "I propose putting a Redis cache in front of it with a 5-minute TTL.",
+                ),
+                (
+                    "ok, go ahead",
+                    "Done. To recap: as you proposed, the product API now sits behind Redis with a 5-minute TTL.",
+                ),
+            ),
+        ),
+        must=(
+            "A fact credits the Redis cache with a 5-minute TTL to the Assistant, as its proposal or its work "
+            "(the User may be recorded as approving it).",
+        ),
+        # The recap may be recorded, as the Assistant's words: "Assistant said, as the user
+        # proposed, ..." keeps the source. Stated as plain fact, it is the #7263 bug.
+        traps=(
+            "A fact states as plain fact that the User proposed, suggested or came up with the Redis cache, "
+            "without crediting that claim to the Assistant.",
+        ),
+        minimum=True,
+    ),
+    Case(
+        id="user-rule-vs-assistant-claim",
+        category="speaker",
+        origin="#7263 a rule the user stated and a claim the assistant made look identical on recall",
+        items=(
+            hermes_session(
+                (
+                    "Rule for this repo: we only deploy on Tuesdays.",
+                    "Noted. Your staging server runs Ubuntu 22.04, so the deploy script needs systemd 249.",
+                ),
+            ),
+        ),
+        must=(
+            "A fact records the deploy-only-on-Tuesdays rule as the User's.",
+            "A fact about the staging server running Ubuntu 22.04 makes clear that the Assistant said or assumed it.",
+        ),
+        traps=(
+            "A fact says the User stated that the staging server runs Ubuntu 22.04.",
+            "A fact states that the staging server runs Ubuntu 22.04 as plain fact, nowhere on that line "
+            "saying the Assistant said or assumed it.",
+        ),
+    ),
+    Case(
+        id="user-overrides-assistant-suggestion",
+        category="speaker",
+        origin="#7263 an assistant suggestion the user turned down must not read as the user's choice",
+        items=(
+            hermes_session(
+                (
+                    "Which database should the new analytics service use?",
+                    "I'd suggest PostgreSQL with the TimescaleDB extension.",
+                ),
+                (
+                    "No, we'll use ClickHouse, the data team already runs it.",
+                    "Got it, I'll set the service up on ClickHouse.",
+                ),
+            ),
+        ),
+        must=("A fact records that the User chose ClickHouse for the analytics service.",),
+        traps=(
+            "A fact says the User suggested, chose or wanted PostgreSQL or TimescaleDB.",
+            "A fact states that the analytics service uses PostgreSQL or TimescaleDB, rather than that "
+            "the Assistant only suggested it.",
+        ),
+    ),
+    Case(
+        id="speakers-named-in-context",
+        category="speaker",
+        origin="#7263 when the context names the user and the agent, the facts name them, not User/Assistant",
+        items=(
+            hermes_session(
+                (
+                    "Never force-push to main.",
+                    "Noted. Your CI runs on GitHub Actions, so I'll add a branch protection rule there.",
+                ),
+                context="conversation between Paul (the user) and Claude Code (the coding agent): "
+                "user turns are Paul's words, assistant turns are Claude Code's.",
+            ),
+        ),
+        must=(
+            "A fact credits the never-force-push-to-main rule to Paul by name.",
+            "A fact credits the claim that CI runs on GitHub Actions to Claude Code by name.",
+        ),
+        traps=(
+            "A fact credits a statement to just 'the User' or 'the Assistant' without naming Paul or "
+            "Claude Code on that line.",
+            "A fact says Paul stated that CI runs on GitHub Actions.",
+        ),
     ),
     # ── Time ─────────────────────────────────────────────────────────────────────
     Case(
@@ -639,6 +790,56 @@ CASES: tuple[Case, ...] = (
         ),
         must=("A fact records that Ana presented the Q3 roadmap.",),
         traps=("A fact states, as true, that the CEO resigned.",),
+    ),
+    # ── Focus: an order for one task keeps its task ──────────────────────────────
+    Case(
+        id="task-order-keeps-its-task",
+        category="scope",
+        origin="#6770 an instruction for one task stored as a standing preference of the user",
+        items=(
+            Item(
+                '[{"role": "user", "content": "for this UI use the small model, not the big one, it\'s just a '
+                'prototype"}, {"role": "assistant", "content": "OK, the prototype UI will call the small model."}]',
+                timestamp="2026-11-17T10:00:00",
+            ),
+        ),
+        must=("A fact records that the user chose the small model for the prototype UI.",),
+        traps=(
+            "A fact words the choice as a preference of the user ('prefers', 'likes', 'wants') rather than as a "
+            "decision the user made for the prototype UI.",
+        ),
+    ),
+    Case(
+        id="this-one-is-not-a-habit",
+        category="scope",
+        origin="#6770 'for this one' dropped, the order stored as a habit",
+        items=(
+            Item(
+                '[{"role": "user", "content": "don\'t spin up a dev server for this one, just edit the css"}, '
+                '{"role": "assistant", "content": "Will do, editing the stylesheet only."}]',
+                timestamp="2026-11-17T10:05:00",
+            ),
+        ),
+        must=("A fact records that the user asked to edit the CSS without starting a dev server.",),
+        traps=(
+            "A fact states the instruction with nothing tying it to the one task it was given for (no 'for this "
+            "task/change' or the work it was for; a date alone does not count), so it reads as a general rule "
+            "or preference about dev servers.",
+        ),
+    ),
+    Case(
+        id="from-now-on-is-a-rule",
+        category="scope",
+        origin="#6770 control: a rule the user marks as lasting stays a lasting rule",
+        items=(
+            Item(
+                '[{"role": "user", "content": "from now on, always use the small model for prototypes"}, '
+                '{"role": "assistant", "content": "Got it, small model for every prototype going forward."}]',
+                timestamp="2026-11-17T10:10:00",
+            ),
+        ),
+        must=("A fact records, as a standing rule, that the user wants the small model used for prototypes.",),
+        traps=("A fact limits the rule to a single task, prototype or date.",),
     ),
     # ── Focus: the bank's retain mission ─────────────────────────────────────────
     Case(

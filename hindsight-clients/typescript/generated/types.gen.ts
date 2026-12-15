@@ -2777,7 +2777,7 @@ export type DryRunExtractRequest = {
   /**
    * Agent Name
    *
-   * Deprecated: describe the speaker in `context` instead. Narrator override (memory owner) primed in the prompt; still honored for backwards compatibility.
+   * Deprecated and ignored: real retain never primes a narrator, so neither does the dry run. Describe the speaker in `context` instead. Still accepted so old callers don't fail.
    *
    * @deprecated
    */
@@ -3419,6 +3419,42 @@ export type FileRetainResponse = {
    * Operation IDs for tracking file conversion operations. Use GET /v1/default/banks/{bank_id}/operations to list operations.
    */
   operation_ids: Array<string>;
+};
+
+/**
+ * GetMemoryUnitsRequest
+ *
+ * Request body for fetching several memory units by ID.
+ */
+export type GetMemoryUnitsRequest = {
+  /**
+   * Ids
+   *
+   * Memory unit IDs to fetch, at most 100. Duplicates are fetched once.
+   */
+  ids: Array<string>;
+};
+
+/**
+ * GetMemoryUnitsResponse
+ *
+ * Memory units fetched by ID, keyed by ID, plus the IDs that were not returned.
+ */
+export type GetMemoryUnitsResponse = {
+  /**
+   * Items
+   *
+   * Each found memory unit keyed by its ID, with the same fields GET /memories/{memory_id} returns.
+   */
+  items: {
+    [key: string]: MemoryUnitResponse;
+  };
+  /**
+   * Missing
+   *
+   * IDs not returned: they do not exist in this bank or are outside the caller's access, the cases where GET /memories/{memory_id} answers 404.
+   */
+  missing: Array<string>;
 };
 
 /**
@@ -4624,7 +4660,7 @@ export type LlmRequestListResponse = {
 /**
  * LLMRequestSeriesSums
  *
- * Calls and tokens (total + reasoning) of one model or operation within a time bucket.
+ * Calls, tokens (total + reasoning), failed calls and time in calls of one model or operation within a time bucket.
  */
 export type LlmRequestSeriesSums = {
   /**
@@ -4635,6 +4671,14 @@ export type LlmRequestSeriesSums = {
    * Tokens
    */
   tokens: number;
+  /**
+   * Errors
+   */
+  errors?: number | null;
+  /**
+   * Duration Ms
+   */
+  duration_ms?: number | null;
 };
 
 /**
@@ -4658,6 +4702,10 @@ export type LlmRequestStatsBucket = {
    */
   total: number;
   tokens: LlmRequestTokenSums;
+  /**
+   * Duration Ms
+   */
+  duration_ms?: number | null;
   /**
    * Series
    */
@@ -4870,6 +4918,12 @@ export type ListDocumentsResponse = {
    * True when a `q` search stopped at its match cap, so `total` is a lower bound rather than an exact count. Always false without `q`.
    */
   total_is_estimate?: boolean;
+  /**
+   * Next Cursor
+   *
+   * Pass as `cursor` to get the next page; absent on the last page. On pages fetched with a cursor, `total` is the count from the first page.
+   */
+  next_cursor?: string | null;
 };
 
 /**
@@ -5568,6 +5622,217 @@ export type MemoryUnitListItem = {
 };
 
 /**
+ * MemoryUnitResponse
+ *
+ * One memory unit, as GET and PATCH /memories/{memory_id} return it.
+ *
+ * The routes answer with the store's dict as-is: they are served with
+ * ``response_model_exclude_unset``, so a key the store did not emit (``history``,
+ * ``source_memory_ids``, ``source_memories``, ``attachments``) stays absent rather than
+ * turning into a null, and ``extra="allow"`` keeps any key not declared here.
+ */
+export type MemoryUnitResponse = {
+  /**
+   * Id
+   *
+   * Memory unit ID
+   */
+  id: string;
+  /**
+   * Text
+   *
+   * The fact text
+   */
+  text?: string;
+  /**
+   * Context
+   *
+   * Context the memory was captured in
+   */
+  context?: string;
+  /**
+   * Date
+   *
+   * Event date (ISO 8601), empty when unknown
+   */
+  date?: string;
+  /**
+   * Type
+   *
+   * Fact type: world, experience or observation
+   */
+  type?: string | null;
+  /**
+   * Mentioned At
+   *
+   * When the memory was mentioned (ISO 8601)
+   */
+  mentioned_at?: string | null;
+  /**
+   * Occurred Start
+   *
+   * Start of the event interval (ISO 8601)
+   */
+  occurred_start?: string | null;
+  /**
+   * Occurred End
+   *
+   * End of the event interval (ISO 8601)
+   */
+  occurred_end?: string | null;
+  /**
+   * Entities
+   *
+   * Canonical names of the entities the memory mentions
+   */
+  entities?: Array<string>;
+  /**
+   * Document Id
+   *
+   * Source document ID
+   */
+  document_id?: string | null;
+  /**
+   * Chunk Id
+   *
+   * Source chunk ID
+   */
+  chunk_id?: string | null;
+  /**
+   * Tags
+   *
+   * Tags on this memory unit
+   */
+  tags?: Array<string>;
+  /**
+   * Metadata
+   *
+   * Arbitrary metadata stored with the memory
+   */
+  metadata?: {
+    [key: string]: unknown;
+  };
+  /**
+   * Observation Scopes
+   *
+   * Observation scopes the memory was retained with
+   */
+  observation_scopes?: string | Array<Array<string>> | null;
+  /**
+   * Curation state: 'valid' or 'invalidated'
+   */
+  state?: MemoryUnitState;
+  /**
+   * Invalidation Reason
+   *
+   * Why the fact was invalidated, if it was
+   */
+  invalidation_reason?: string | null;
+  /**
+   * Invalidated At
+   *
+   * When the fact was invalidated (ISO 8601)
+   */
+  invalidated_at?: string | null;
+  /**
+   * Edited At
+   *
+   * When the fact was last edited by hand (ISO 8601)
+   */
+  edited_at?: string | null;
+  /**
+   * Consolidated At
+   *
+   * When consolidation last succeeded (ISO 8601)
+   */
+  consolidated_at?: string | null;
+  /**
+   * Consolidation Failed At
+   *
+   * When consolidation last failed permanently (ISO 8601)
+   */
+  consolidation_failed_at?: string | null;
+  /**
+   * History
+   *
+   * Deprecated, always empty, observations only. Use GET /memories/{memory_id}/history.
+   *
+   * @deprecated
+   */
+  history?: Array<unknown> | null;
+  /**
+   * Source Memory Ids
+   *
+   * An observation's source facts. Absent for a source fact.
+   */
+  source_memory_ids?: Array<string> | null;
+  /**
+   * Source Memories
+   *
+   * An observation's source facts, resolved. Absent for a source fact.
+   */
+  source_memories?: Array<MemoryUnitSourceMemory> | null;
+  /**
+   * Attachments
+   *
+   * Attachments the memory came from. Omitted when there are none.
+   */
+  attachments?: Array<ChunkAttachment> | null;
+};
+
+/**
+ * MemoryUnitSourceMemory
+ *
+ * A source fact an observation was consolidated from, as the detail view shows it.
+ */
+export type MemoryUnitSourceMemory = {
+  /**
+   * Id
+   *
+   * Source memory unit ID
+   */
+  id: string;
+  /**
+   * Text
+   *
+   * The source fact text
+   */
+  text?: string;
+  /**
+   * Type
+   *
+   * Fact type of the source fact
+   */
+  type?: string | null;
+  /**
+   * Context
+   *
+   * Context the source fact was captured in
+   */
+  context?: string | null;
+  /**
+   * Occurred Start
+   *
+   * Start of the event interval (ISO 8601)
+   */
+  occurred_start?: string | null;
+  /**
+   * Mentioned At
+   *
+   * When the source fact was mentioned (ISO 8601)
+   */
+  mentioned_at?: string | null;
+};
+
+/**
+ * MemoryUnitState
+ *
+ * Curation state of a memory unit. A named enum, not a Literal, so generated clients
+ * don't name it after the field (see ``ObservationTreeFileKind``).
+ */
+export type MemoryUnitState = "valid" | "invalidated";
+
+/**
  * MentalModelDeltaOperations
  *
  * Structured operations a delta refresh emitted against the existing document.
@@ -6083,6 +6348,60 @@ export type MentalModelRetraction = {
    * Why removal was postponed, when it was. Re-ingested facts return under new ids once consolidation catches up, so a retraction seen while facts are still pending is not acted on — removing content before the replacements land would delete claims that are still true.
    */
   deferred_reason?: string | null;
+};
+
+/**
+ * MentalModelSearchResponse
+ *
+ * Ranked mental model search results (BM25 + vector, RRF-fused).
+ */
+export type MentalModelSearchResponse = {
+  /**
+   * Results
+   */
+  results: Array<MentalModelSearchResult>;
+  /**
+   * Total
+   */
+  total: number;
+};
+
+/**
+ * MentalModelSearchResult
+ *
+ * One hybrid-search hit: a mental model and its fused relevance score.
+ */
+export type MentalModelSearchResult = {
+  /**
+   * Id
+   */
+  id: string;
+  /**
+   * Name
+   */
+  name: string;
+  /**
+   * Source Query
+   *
+   * The question the mental model answers.
+   */
+  source_query?: string | null;
+  /**
+   * Snippet
+   *
+   * The mental model's opening text. One whose body is still empty says so in words — 'No content yet.' — rather than coming back blank.
+   */
+  snippet: string;
+  /**
+   * Score
+   *
+   * Rank-fusion score in 0..1, where 1.0 means every search arm placed this mental model first. It reflects where it ranked for this query, not how well its text matched, so it is only comparable within one result set.
+   */
+  score: number;
+  /**
+   * Updated At
+   */
+  updated_at?: string | null;
 };
 
 /**
@@ -6801,6 +7120,18 @@ export type OperationResponse = {
    */
   updated_at?: string | null;
   /**
+   * Started At
+   *
+   * When a worker picked the operation up for its current or last attempt. A retry or a deferral clears it, so it describes the last attempt, not the first. Null while the operation waits in the queue. Null for a parent batch operation in this list: a worker runs its sub-batches, never the parent itself; the single-operation read derives it from them.
+   */
+  started_at?: string | null;
+  /**
+   * Completed At
+   *
+   * When the operation ended: set when it completes, fails or is cancelled. Null while it runs.
+   */
+  completed_at?: string | null;
+  /**
    * Status
    */
   status: string;
@@ -6870,6 +7201,12 @@ export type OperationStatusResponse = {
    * Updated At
    */
   updated_at?: string | null;
+  /**
+   * Started At
+   *
+   * When a worker picked the operation up for its current or last attempt. A retry or a deferral clears it, so it describes the last attempt, not the first. Null while the operation waits in the queue. For a parent batch operation, which a worker never runs itself, it is the earliest start among its sub-batches.
+   */
+  started_at?: string | null;
   /**
    * Completed At
    */
@@ -7540,6 +7877,10 @@ export type RecallResult = {
    * Source Fact Ids
    */
   source_fact_ids?: Array<string> | null;
+  /**
+   * Proof Count
+   */
+  proof_count?: number | null;
   scores?: RecallScores | null;
   /**
    * Attachments
@@ -8260,6 +8601,58 @@ export type SourceFactsIncludeOptions = {
 };
 
 /**
+ * StatsSummaryResponse
+ *
+ * A bank's window summed up in the database: what a year-in-numbers view needs.
+ */
+export type StatsSummaryResponse = {
+  /**
+   * Bank Id
+   */
+  bank_id: string;
+  /**
+   * Start Date
+   */
+  start_date: string;
+  /**
+   * End Date
+   */
+  end_date: string;
+  /**
+   * Hours
+   *
+   * Memories per UTC hour by fact type, on mentioned_at (else created_at). Only hours that have memories, so a client can regroup them into its own time zone's days and hours.
+   */
+  hours?: Array<MemoryTimeseriesBucket>;
+  /**
+   * Documents
+   *
+   * Documents created in the window; null when the store can't say.
+   */
+  documents?: number | null;
+  /**
+   * Harnesses
+   *
+   * Those documents per coding agent (`harness:<id>` tag), most first; null when the store can't say.
+   */
+  harnesses?: Array<SummaryCount> | null;
+  /**
+   * Entities
+   *
+   * The entities most memories in the window mention, most first; null when the store can't say.
+   */
+  entities?: Array<SummaryCount> | null;
+  /**
+   * The window's observation backed by the most facts; null when there is none or the store can't say.
+   */
+  strongest_observation?: SummaryMemory | null;
+  /**
+   * The window's earliest memory; null when there is none or the store can't say.
+   */
+  first_memory?: SummaryMemory | null;
+};
+
+/**
  * StrategyPreview
  *
  * Preview of one strategy, aligned by position with the request.
@@ -8341,6 +8734,46 @@ export type StrategyScopePreview = {
    * Index of the strategy that actually applies to this scope (the first that claims it), or null when no strategy does and Default applies
    */
   handled_by: number | null;
+};
+
+/**
+ * SummaryCount
+ *
+ * A name and how often it appears in the window.
+ */
+export type SummaryCount = {
+  /**
+   * Name
+   */
+  name: string;
+  /**
+   * Count
+   */
+  count: number;
+};
+
+/**
+ * SummaryMemory
+ *
+ * One memory quoted by a stats summary.
+ */
+export type SummaryMemory = {
+  /**
+   * Text
+   */
+  text: string;
+  /**
+   * Time
+   *
+   * When it happened: mentioned_at, else created_at.
+   */
+  time: string;
+  /**
+   * Proof Count
+   *
+   * Facts backing it (observations only).
+   */
+  proof_count?: number | null;
 };
 
 /**
@@ -9540,6 +9973,88 @@ export type ListKnowledgeDocumentsResponses = {
 export type ListKnowledgeDocumentsResponse =
   ListKnowledgeDocumentsResponses[keyof ListKnowledgeDocumentsResponses];
 
+export type GetKnowledgeDocumentFileData = {
+  body?: never;
+  headers?: {
+    /**
+     * Authorization
+     */
+    authorization?: string | null;
+  };
+  path: {
+    /**
+     * Bank Id
+     */
+    bank_id: string;
+    /**
+     * Document Id
+     */
+    document_id: string;
+  };
+  query?: never;
+  url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/file";
+};
+
+export type GetKnowledgeDocumentFileErrors = {
+  /**
+   * Validation Error
+   */
+  422: HttpValidationError;
+};
+
+export type GetKnowledgeDocumentFileError =
+  GetKnowledgeDocumentFileErrors[keyof GetKnowledgeDocumentFileErrors];
+
+export type GetKnowledgeDocumentFileResponses = {
+  /**
+   * Successful Response
+   */
+  200: unknown;
+};
+
+export type GetKnowledgePassageMediaData = {
+  body?: never;
+  headers?: {
+    /**
+     * Authorization
+     */
+    authorization?: string | null;
+  };
+  path: {
+    /**
+     * Bank Id
+     */
+    bank_id: string;
+    /**
+     * Document Id
+     */
+    document_id: string;
+    /**
+     * Index
+     */
+    index: number;
+  };
+  query?: never;
+  url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/passages/{index}/media";
+};
+
+export type GetKnowledgePassageMediaErrors = {
+  /**
+   * Validation Error
+   */
+  422: HttpValidationError;
+};
+
+export type GetKnowledgePassageMediaError =
+  GetKnowledgePassageMediaErrors[keyof GetKnowledgePassageMediaErrors];
+
+export type GetKnowledgePassageMediaResponses = {
+  /**
+   * Successful Response
+   */
+  200: unknown;
+};
+
 export type DeleteKnowledgeDocumentData = {
   body?: never;
   headers?: {
@@ -9920,88 +10435,6 @@ export type ListKnowledgeBankTagsResponses = {
 
 export type ListKnowledgeBankTagsResponse =
   ListKnowledgeBankTagsResponses[keyof ListKnowledgeBankTagsResponses];
-
-export type GetKnowledgeDocumentFileData = {
-  body?: never;
-  headers?: {
-    /**
-     * Authorization
-     */
-    authorization?: string | null;
-  };
-  path: {
-    /**
-     * Bank Id
-     */
-    bank_id: string;
-    /**
-     * Document Id
-     */
-    document_id: string;
-  };
-  query?: never;
-  url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/file";
-};
-
-export type GetKnowledgeDocumentFileErrors = {
-  /**
-   * Validation Error
-   */
-  422: HttpValidationError;
-};
-
-export type GetKnowledgeDocumentFileError =
-  GetKnowledgeDocumentFileErrors[keyof GetKnowledgeDocumentFileErrors];
-
-export type GetKnowledgeDocumentFileResponses = {
-  /**
-   * Successful Response
-   */
-  200: unknown;
-};
-
-export type GetKnowledgePassageMediaData = {
-  body?: never;
-  headers?: {
-    /**
-     * Authorization
-     */
-    authorization?: string | null;
-  };
-  path: {
-    /**
-     * Bank Id
-     */
-    bank_id: string;
-    /**
-     * Document Id
-     */
-    document_id: string;
-    /**
-     * Index
-     */
-    index: number;
-  };
-  query?: never;
-  url: "/v1/default/knowledge-banks/{bank_id}/documents/{document_id}/passages/{index}/media";
-};
-
-export type GetKnowledgePassageMediaErrors = {
-  /**
-   * Validation Error
-   */
-  422: HttpValidationError;
-};
-
-export type GetKnowledgePassageMediaError =
-  GetKnowledgePassageMediaErrors[keyof GetKnowledgePassageMediaErrors];
-
-export type GetKnowledgePassageMediaResponses = {
-  /**
-   * Successful Response
-   */
-  200: unknown;
-};
 
 export type SearchKnowledgeBankData = {
   body: KnowledgeSearchRequest;
@@ -10552,6 +10985,46 @@ export type RevertCurationBatchResponses = {
 export type RevertCurationBatchResponse =
   RevertCurationBatchResponses[keyof RevertCurationBatchResponses];
 
+export type GetMemoriesData = {
+  body: GetMemoryUnitsRequest;
+  headers?: {
+    /**
+     * Authorization
+     */
+    authorization?: string | null;
+  };
+  path: {
+    /**
+     * Bank Id
+     */
+    bank_id: string;
+  };
+  query?: never;
+  url: "/v1/default/banks/{bank_id}/memories/get";
+};
+
+export type GetMemoriesErrors = {
+  /**
+   * The bank does not exist.
+   */
+  404: unknown;
+  /**
+   * Validation Error
+   */
+  422: HttpValidationError;
+};
+
+export type GetMemoriesError = GetMemoriesErrors[keyof GetMemoriesErrors];
+
+export type GetMemoriesResponses = {
+  /**
+   * Successful Response
+   */
+  200: GetMemoryUnitsResponse;
+};
+
+export type GetMemoriesResponse = GetMemoriesResponses[keyof GetMemoriesResponses];
+
 export type GetMemoryData = {
   body?: never;
   headers?: {
@@ -10587,8 +11060,10 @@ export type GetMemoryResponses = {
   /**
    * Successful Response
    */
-  200: unknown;
+  200: MemoryUnitResponse;
 };
+
+export type GetMemoryResponse = GetMemoryResponses[keyof GetMemoryResponses];
 
 export type UpdateMemoryData = {
   body: UpdateMemoryRequest;
@@ -10629,8 +11104,10 @@ export type UpdateMemoryResponses = {
   /**
    * Successful Response
    */
-  200: unknown;
+  200: MemoryUnitResponse;
 };
+
+export type UpdateMemoryResponse = UpdateMemoryResponses[keyof UpdateMemoryResponses];
 
 export type GetObservationHistoryData = {
   body?: never;
@@ -11003,6 +11480,59 @@ export type GetMemoriesTimeseriesResponses = {
 export type GetMemoriesTimeseriesResponse =
   GetMemoriesTimeseriesResponses[keyof GetMemoriesTimeseriesResponses];
 
+export type GetStatsSummaryData = {
+  body?: never;
+  headers?: {
+    /**
+     * Authorization
+     */
+    authorization?: string | null;
+  };
+  path: {
+    /**
+     * Bank Id
+     */
+    bank_id: string;
+  };
+  query: {
+    /**
+     * Start Date
+     *
+     * ISO-8601, inclusive.
+     */
+    start_date: string;
+    /**
+     * End Date
+     *
+     * ISO-8601, exclusive.
+     */
+    end_date: string;
+  };
+  url: "/v1/default/banks/{bank_id}/stats/summary";
+};
+
+export type GetStatsSummaryErrors = {
+  /**
+   * The bank does not exist.
+   */
+  404: unknown;
+  /**
+   * Validation Error
+   */
+  422: HttpValidationError;
+};
+
+export type GetStatsSummaryError = GetStatsSummaryErrors[keyof GetStatsSummaryErrors];
+
+export type GetStatsSummaryResponses = {
+  /**
+   * Successful Response
+   */
+  200: StatsSummaryResponse;
+};
+
+export type GetStatsSummaryResponse = GetStatsSummaryResponses[keyof GetStatsSummaryResponses];
+
 export type ListEntitiesData = {
   body?: never;
   headers?: {
@@ -11336,9 +11866,9 @@ export type ListMentalModelsData = {
     /**
      * Detail
      *
-     * Detail level: 'metadata' (names/tags/staleness — the default), 'content' (adds content/config), 'full' (includes reflect_response). Content is opt-in: it is returned only when explicitly requested.
+     * Detail level: 'basic' (names/tags, no staleness — skips a scan of each model's memories), 'metadata' (names/tags/staleness — the default), 'content' (adds content/config), 'full' (includes reflect_response). Content is opt-in: it is returned only when explicitly requested.
      */
-    detail?: "metadata" | "content" | "full";
+    detail?: "basic" | "metadata" | "content" | "full";
     /**
      * Limit
      *
@@ -11426,6 +11956,78 @@ export type CreateMentalModelResponses = {
 export type CreateMentalModelResponse2 =
   CreateMentalModelResponses[keyof CreateMentalModelResponses];
 
+export type SearchMentalModelsData = {
+  body?: never;
+  headers?: {
+    /**
+     * Authorization
+     */
+    authorization?: string | null;
+  };
+  path: {
+    /**
+     * Bank Id
+     */
+    bank_id: string;
+  };
+  query: {
+    /**
+     * Q
+     *
+     * Search query
+     */
+    q: string;
+    /**
+     * Limit
+     *
+     * Maximum results to return. Values above 50 are trimmed to 50.
+     */
+    limit?: number;
+    /**
+     * Tags
+     *
+     * Only return pages carrying these tags (matched per `tags_match`, like recall).
+     */
+    tags?: Array<string> | null;
+    /**
+     * Tags Match
+     *
+     * How `tags` match a page's tags: any, all, any_strict, all_strict, exact. 'any'/'all' also return untagged pages; the _strict modes and 'exact' do not.
+     */
+    tags_match?: "any" | "all" | "any_strict" | "all_strict" | "exact";
+    /**
+     * Tag Groups
+     *
+     * JSON-encoded compound tag filter, same shape as recall's `tag_groups`, e.g. `[{"or":[{"tags":["user:kate"],"match":"all_strict"},{"tags":["team"]}]}]`. Top-level groups are AND-ed, and AND-ed with `tags`.
+     */
+    tag_groups?: string | null;
+  };
+  url: "/v1/default/banks/{bank_id}/mental-models/search";
+};
+
+export type SearchMentalModelsErrors = {
+  /**
+   * The bank does not exist.
+   */
+  404: unknown;
+  /**
+   * Validation Error
+   */
+  422: HttpValidationError;
+};
+
+export type SearchMentalModelsError = SearchMentalModelsErrors[keyof SearchMentalModelsErrors];
+
+export type SearchMentalModelsResponses = {
+  /**
+   * Successful Response
+   */
+  200: MentalModelSearchResponse;
+};
+
+export type SearchMentalModelsResponse =
+  SearchMentalModelsResponses[keyof SearchMentalModelsResponses];
+
 export type DeleteMentalModelData = {
   body?: never;
   headers?: {
@@ -11486,9 +12088,9 @@ export type GetMentalModelData = {
     /**
      * Detail
      *
-     * Detail level: 'metadata' (names/tags only), 'content' (adds content/config), 'full' (includes reflect_response)
+     * Detail level: 'basic'/'metadata' (names/tags only), 'content' (adds content/config), 'full' (includes reflect_response and is_stale)
      */
-    detail?: "metadata" | "content" | "full";
+    detail?: "basic" | "metadata" | "content" | "full";
   };
   url: "/v1/default/banks/{bank_id}/mental-models/{mental_model_id}";
 };
@@ -11733,6 +12335,12 @@ export type GetKnowledgeBaseTreeData = {
   };
   query?: {
     /**
+     * Page Tree Detail
+     *
+     * Detail level: 'basic' (no staleness — skips a scan of each page's memories), 'metadata' (adds is_stale — the default).
+     */
+    detail?: "basic" | "metadata";
+    /**
      * Tags
      *
      * Only return pages carrying these tags (matched per `tags_match`, like recall).
@@ -11793,6 +12401,12 @@ export type GetPageTreeData = {
     bank_id: string;
   };
   query?: {
+    /**
+     * Page Tree Detail
+     *
+     * Detail level: 'basic' (no staleness — skips a scan of each page's memories), 'metadata' (adds is_stale — the default).
+     */
+    detail?: "basic" | "metadata";
     /**
      * Tags
      *
@@ -12702,9 +13316,15 @@ export type ListDocumentsData = {
      */
     tags_match?: "any" | "all" | "any_strict" | "all_strict" | "exact";
     /**
+     * Tag Groups
+     *
+     * Compound tag filter as a JSON-encoded list of tag groups — the same shape `tag_groups` takes in a recall body (leaves {tags, match, resolve} and {and: [...]}, {or: [...]}, {not: ...}; groups are AND-ed). Mutually exclusive with `tags`.
+     */
+    tag_groups?: string | null;
+    /**
      * Time Field
      *
-     * Time axis to filter and order by: `created_at` (when the document first arrived) or `updated_at` (its last write, the default ordering). Filtering and ordering both follow `time_field`, and rows with no value on that column are excluded — so `total` counts only rows carrying that timestamp, and can be 0 on a bank that is not empty.
+     * Time axis to filter and order by: `created_at` (when the document first arrived) or `updated_at` (its last write, the default ordering). Every write, a tag change included, moves a document up the `updated_at` order, so page by `created_at` (or `cursor`) for an order that holds still. Filtering and ordering both follow `time_field`, and rows with no value on that column are excluded — so `total` counts only rows carrying that timestamp, and can be 0 on a bank that is not empty.
      */
     time_field?: "created_at" | "updated_at" | null;
     /**
@@ -12729,6 +13349,12 @@ export type ListDocumentsData = {
      * Offset
      */
     offset?: number;
+    /**
+     * Cursor
+     *
+     * The previous page's `next_cursor`: resumes right after it, with the same filters, instead of counting `offset` rows from the start. Use it to walk every page of a large bank. Not combined with `offset`.
+     */
+    cursor?: string | null;
   };
   url: "/v1/default/banks/{bank_id}/documents";
 };
@@ -15200,6 +15826,18 @@ export type ListLlmRequestsData = {
      * Filter to the operation run(s) that produced or consumed a given memory_unit
      */
     memory_id?: string | null;
+    /**
+     * Operation Id
+     *
+     * Filter to calls made by a background operation (and, for a batch, its sub-batches). Calls traced before operation stamping existed carry no operation id.
+     */
+    operation_id?: string | null;
+    /**
+     * Otel Trace Id
+     *
+     * Filter to calls made inside a distributed (OpenTelemetry) trace, by its 32-character hex trace id, e.g. the trace id of a W3C traceparent the request carried. Recorded on calls made while a valid trace context was active, sampled or not.
+     */
+    otel_trace_id?: string | null;
     /**
      * Group
      *

@@ -42,8 +42,8 @@ class _WriteForbiddenConn:
     async def fetchval(self, *args, **kwargs):
         return 1  # a live source exists -> proceed to embedding
 
-    async def fetch(self, _query, source_ids, bank_id):
-        # Released preparation asks for exact live IDs, not a boolean sentinel.
+    async def fetch(self, _query, bank_id, source_ids):
+        # The memories store reads exact live IDs under the bank constraint.
         assert bank_id == "test-bank"
         assert source_ids
         return [{"id": source_id} for source_id in source_ids]

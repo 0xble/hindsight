@@ -2,6 +2,7 @@
 LLM wrapper for unified configuration across providers.
 """
 
+import copy
 import importlib.util
 import json
 import logging
@@ -9,10 +10,11 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, TypeVar, Union
 
 from json_repair import repair_json
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
+from pydantic_core import ErrorDetails
 
 from .._cross_loop import CrossLoopSemaphore
 from .response_models import LLMCallResult, TokenUsage
@@ -475,6 +477,90 @@ def parse_llm_json(raw: str) -> Any:
         if not repaired:
             raise
         return sanitize_value(repaired)
+
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
+#: Pydantic error types for "wanted an array or object here".
+_CONTAINER_ERRORS = frozenset({"list_type", "dict_type", "model_type", "model_attributes_type", "tuple_type"})
+
+
+def validate_reply(model: type[ModelT], data: Any) -> ModelT:
+    """``model.model_validate(data)``, after decoding any array or object field the model sent as a JSON string.
+
+    Claude Haiku 5.5 on Bedrock opens a string where an array or object belongs and writes the
+    rest of the reply inside it: ``{"facts": "[{...}], \\"deletes\\": []}"}`` (#7075, and the same
+    habit as reflect's ``call``, #6956). Pydantic names each field that wanted an array or object and
+    got a string; only those are decoded, so a real string field is never touched. The string is read
+    as the rest of its parent object first, which gives back the siblings it swallowed (``deletes``
+    above); failing that, as one value with whatever trails it ignored. Anything else still raises.
+    """
+    copied = False
+    require_complete = getattr(model, "require_complete_json_containers", False)
+    while True:
+        try:
+            return model.model_validate(data)
+        except ValidationError as exc:
+            errors = [e for e in exc.errors() if e["type"] in _CONTAINER_ERRORS]
+            if not errors:
+                raise
+            if not copied:  # decoded in place, so never on the caller's reply
+                data, copied = copy.deepcopy(data), True
+            decoded = [
+                ".".join(map(str, e["loc"]))
+                for e in errors
+                if _decode_stringified(data, e, require_complete=require_complete)
+            ]
+            if not decoded:
+                raise
+            logger.info(f"[{model.__name__}] decoded field(s) the model sent as a JSON string: {', '.join(decoded)}")
+
+
+def _decode_stringified(data: Any, error: ErrorDetails, *, require_complete: bool) -> bool:
+    """Decode, in place, the string a validation error points at. True when it changed ``data``."""
+    *path, key = error["loc"] or (None,)
+    parent = data
+    for step in path:
+        try:
+            parent = parent[step]
+        except (KeyError, IndexError, TypeError):
+            return False
+    if not isinstance(parent, dict | list) or isinstance(parent, list) and not isinstance(key, int):
+        return False
+    try:
+        value = parent[key]
+    except (KeyError, IndexError, TypeError):
+        return False
+    if not isinstance(value, str):
+        return False
+
+    def unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise json.JSONDecodeError("Duplicate key in recovered container", "", 0)
+        return obj
+
+    decoder = json.JSONDecoder(object_pairs_hook=unique_object if require_complete else None)
+    decode = decoder.decode if require_complete else lambda text: decoder.raw_decode(text)[0]
+    if isinstance(parent, dict) and isinstance(key, str):
+        try:
+            rest = decode("{" + json.dumps(key) + ": " + value.strip())
+        except json.JSONDecodeError:
+            pass
+        else:
+            if require_complete and any(sibling != key and sibling in parent for sibling in rest):
+                return False
+            parent[key] = rest[key]
+            for sibling, v in rest.items():
+                parent.setdefault(sibling, v)
+            return True
+    try:
+        decoded = decode(value.strip())
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(decoded, dict | list):
+        return False
+    parent[key] = decoded
+    return True
 
 
 def reask_messages(messages: list[dict[str, Any]], reply: Any, correction: str) -> list[dict[str, Any]]:
@@ -1632,8 +1718,12 @@ class LLMProvider:
         tool_choice: LLMToolChoice = LLM_TOOL_CHOICE_REQUIRED,
         declared_tools: list[dict[str, Any]] | None = None,
         strict_schema: bool = True,
+        accept_reply: Callable[["LLMToolCallResult"], bool] | None = None,
     ) -> "LLMToolCallResult":
         """One turn of a tool-using conversation: the call the model makes next.
+
+        ``accept_reply`` is for a fallback chain, as on ``call``: a single provider has
+        no other member to ask, so it ignores it.
 
         Made through ``call`` with a response schema, for every provider — no provider is
         sent ``tools`` or ``tool_choice`` (see ``providers/tools_via_schema.py``). ``tool_choice``

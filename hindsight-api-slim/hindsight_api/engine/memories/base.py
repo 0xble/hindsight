@@ -35,14 +35,17 @@ import that writes one), so they are the seams, not leaks.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import uuid
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Protocol, cast
+
+from pydantic import BaseModel, Field
 
 from ...config import DEFAULT_RECENCY_ALPHA
 from ...extensions.base import Extension
@@ -217,6 +220,37 @@ def document_attachment_filenames(record: "Mapping | None") -> dict[str, str]:
     if not isinstance(decoded, dict):
         return {}
     return {str(k): str(v) for k, v in decoded.items() if k and v}
+
+
+# ------------------------------------------------------------------ stats summary types
+
+
+@dataclass(frozen=True)
+class NameCount:
+    """A name and how often it appears in a stats summary's window."""
+
+    name: str
+    count: int
+
+
+@dataclass(frozen=True)
+class SummaryMemory:
+    """One memory a stats summary quotes; ``proof_count`` is set for observations."""
+
+    text: str
+    time: datetime
+    proof_count: int | None = None
+
+
+@dataclass(frozen=True)
+class StatsSummaryAggregates:
+    """What ``stats_summary`` adds up for a window. ``None`` = this store can't say (cheaply)."""
+
+    documents: int | None = None
+    harnesses: list[NameCount] | None = None
+    entities: list[NameCount] | None = None
+    strongest_observation: SummaryMemory | None = None
+    first_memory: SummaryMemory | None = None
 
 
 @dataclass(frozen=True)
@@ -432,6 +466,37 @@ class ScanPage:
     next_page_token: str = ""
 
 
+class DocumentCursor(BaseModel):
+    """Where a document-list walk resumes: the ``cursor`` a page hands back as ``next_cursor``.
+
+    Opaque to clients, and stateless: everything the next page needs rides inside it, so any API
+    instance can serve it. ``total`` is the first page's count, carried along so later pages do not
+    re-count the whole bank on every request — a walk of N documents used to count N rows once per
+    page (#7184). Like a scan cursor it is a position, not a snapshot: documents written mid-walk
+    can shift later pages, and ``total`` stays as of the first page.
+
+    ``after`` is the last row's sort key, for a store that seeks past it (Postgres). A store that
+    can only page by position resumes at ``served``, the rows handed out so far — which also keeps
+    a ``q`` search inside its match cap.
+    """
+
+    served: int = Field(ge=0)
+    total: int = Field(ge=0)
+    total_is_estimate: bool = False
+    after: list[str] | None = None
+
+    def encode(self) -> str:
+        return base64.urlsafe_b64encode(self.model_dump_json(exclude_none=True).encode()).decode()
+
+    @classmethod
+    def decode(cls, token: str) -> "DocumentCursor":
+        """Parse a client-supplied cursor; anything that is not one we issued is a ``ValueError``."""
+        try:
+            return cls.model_validate_json(base64.urlsafe_b64decode(token.encode()))
+        except ValueError as e:  # binascii.Error and pydantic's ValidationError are both ValueErrors
+            raise ValueError("Invalid cursor: pass back the next_cursor of the previous page") from e
+
+
 @dataclass
 class BankWriteTime:
     """When one bank was last written, as the store records it."""
@@ -482,6 +547,12 @@ class RetainDocumentPart:
     content_hash: str
     chunk_offset: int
     #: Empty on a facts-only part. A part never carries a PARTIAL chunk list for its offset.
+    #:
+    #: A document that has NO chunks at all (an imported document whose archive carries facts but
+    #: no chunk rows) is sent as a part at offset 0 with neither chunk texts nor facts, alongside the
+    #: parts carrying its facts. That empty part is how a store tells "this document has no chunks"
+    #: from "this document's chunks never arrived": it writes the facts of the first without a chunk
+    #: (as Postgres stores them, with no `chunk_id`), and may refuse facts in the second case.
     chunk_texts: list[str] = field(default_factory=list)
     facts: list["FactRecord"] = field(default_factory=list)
     tags: list[str] = field(default_factory=list)
@@ -1807,6 +1878,12 @@ class MemoriesExtension(Extension, ABC):
         caller passes in. An id from outside the tenant has no row in that tenant's ``banks``
         table, so it consumes a slot of the page and hands the caller a short one.
 
+        **May name banks of any kind.** A store orders every bank it holds, and knowledge banks
+        share the ``banks`` table and this id space, so an id here is not necessarily a memory
+        bank. A caller that needs memory banks only filters on ``banks.kind = 'memory'``, as the
+        memory-bank list does in ``_store_write_stream``; one that walks the whole ordering (a
+        tenant-wide maintenance pass, say) otherwise visits knowledge banks too.
+
         An empty ``page_token`` starts at the most recently written bank; the returned
         ``next_page_token`` is empty exactly when the walk is exhausted.
 
@@ -2229,6 +2306,20 @@ class MemoriesExtension(Extension, ABC):
         ``updated_at`` alone (see :data:`META_UPDATED_AT`).
         """
 
+    async def record_consolidation_outage(
+        self, *, conn, fq_table, bank_id: str, unit_id: str, now: datetime, min_interval: timedelta
+    ) -> int:
+        """Count a consolidation run a provider outage stopped on ``unit_id``; return the total.
+
+        Counted at most once per ``min_interval`` (a run inside it returns the count unchanged),
+        and reset when the memory consolidates or is requeued. Consolidation marks the memory
+        failed once this reaches ``consolidation_max_outage_retries``, so one memory the provider
+        always errors on cannot hold its bank's consolidation back forever. Bookkeeping:
+        ``updated_at`` stays put. A store that does not track it returns 1: with the bound above
+        1 its memories never give up on an outage.
+        """
+        return 1
+
     @abstractmethod
     async def entity_memory_counts(
         self,
@@ -2259,12 +2350,24 @@ class MemoriesExtension(Extension, ABC):
     async def entity_map_for_units(
         self, *, conn, fq_table, bank_id: str, unit_ids: list[str]
     ) -> dict[str, list[dict[str, str]]]:
-        """``{unit_id: [{entity_id, canonical_name}]}`` — the named form recall renders.
+        """``{unit_id: [{entity_id, canonical_name}]}`` for an unscoped bank read."""
 
-        Like :meth:`entities_for_units` but carrying each entity's label, because
-        recall shows the name on the fact. An observation with no direct postings
-        inherits its source memories' entities, so a hit reads the same either way.
-        """
+    async def scoped_entity_map_for_units(
+        self,
+        *,
+        conn,
+        fq_table,
+        bank_id: str,
+        unit_ids: list[str],
+        tags: list[str] | None = None,
+        tags_match: TagsMatch = "any",
+        tag_groups: list | None = None,
+    ) -> dict[str, list[dict[str, str]]]:
+        """Hydrate inherited labels only from sources visible in the supplied scope."""
+        if tag_filter_active(tags, tags_match, tag_groups):
+            # Older stores cannot prove which source contributed a label.
+            return {}
+        return await self.entity_map_for_units(conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids)
 
     @abstractmethod
     async def resolve_entity_names(self, *, conn, fq_table, bank_id: str, entity_ids: list[str]) -> dict[str, str]:
@@ -2534,9 +2637,12 @@ class MemoriesExtension(Extension, ABC):
         time_field: str,
         trunc: str,
         since: datetime,
+        end: datetime | None = None,
         tag_groups: "list[TagGroup] | None" = None,
     ) -> list[dict[str, Any]]:
         """``[{"bucket": datetime, "fact_type": str, "count": int}]`` since ``since``.
+
+        Apply the optional exclusive ``end`` before bucketing events.
 
         Memories bucketed by ``time_field`` truncated to ``trunc`` (minute / hour /
         day) on UTC boundaries, broken down by fact_type — the caller fills the
@@ -2544,6 +2650,31 @@ class MemoriesExtension(Extension, ABC):
         occurred_start (the event-time fields fall back to created_at per memory).
         """
         raise NotImplementedError
+
+    async def stats_summary(
+        self,
+        *,
+        conn,
+        fq_table,
+        bank_id: str,
+        start: datetime,
+        end: datetime,
+        entity_limit: int,
+        tag_groups: "list[TagGroup] | None" = None,
+    ) -> StatsSummaryAggregates:
+        """A bank's ``[start, end)`` summed up, beyond the per-hour counts (those come from
+        ``memories_timeseries``).
+
+        Memories are placed on ``COALESCE(mentioned_at, created_at)``; documents on
+        ``created_at``. ``harnesses`` counts the window's documents per ``harness:<id>``
+        tag, ``entities`` the window's memories per mentioned entity (top ``entity_limit``),
+        ``strongest_observation`` is the one with the highest ``proof_count`` and
+        ``first_memory`` the earliest memory. A store must aggregate in place: no memory
+        list crosses the wire. Every answer is optional: leave out (``None``) any the store
+        cannot give within bounded work, or that ran out of its budget, so the endpoint
+        still answers with the rest. The default answers none of them.
+        """
+        return StatsSummaryAggregates()
 
     async def observation_scope_counts(
         self,
@@ -2622,7 +2753,47 @@ class MemoriesExtension(Extension, ABC):
         """One memory rendered for the curation detail view, or ``None``.
 
         Carries ``"attachment_ids"`` on the same terms as :meth:`list_memory_units`.
+        Resolve source facts and their IDs only within this bank.
         """
+
+    async def scoped_get_memory_unit(
+        self, *, conn, ops, fq_table, bank_id: str, unit_id: str, tag_groups: "list[TagGroup] | None"
+    ) -> dict[str, Any] | None:
+        """Legacy stores cannot prove nested facts are visible, so hide scoped details."""
+        if tag_groups:
+            return None
+        return await self.get_memory_unit(conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id)
+
+    async def get_memory_units(
+        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Several memories rendered as :meth:`get_memory_unit` renders one, keyed by id. An id
+        with no memory is left out.
+
+        This default reads them one at a time. A store whose reads are round trips should override
+        it to read the whole set at once.
+        """
+        return await self.scoped_get_memory_units(
+            conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids, tag_groups=None
+        )
+
+    async def scoped_get_memory_units(
+        self, *, conn, ops, fq_table, bank_id: str, unit_ids: list[str], tag_groups: "list[TagGroup] | None"
+    ) -> dict[str, dict[str, Any]]:
+        """Use the same visibility contract for every detail in a batch."""
+        found: dict[str, dict[str, Any]] = {}
+        for unit_id in unit_ids:
+            if tag_groups:
+                unit = await self.scoped_get_memory_unit(
+                    conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id, tag_groups=tag_groups
+                )
+            else:
+                unit = await self.get_memory_unit(
+                    conn=conn, ops=ops, fq_table=fq_table, bank_id=bank_id, unit_id=unit_id
+                )
+            if unit is not None:
+                found[unit_id] = unit
+        return found
 
     # ------------------------------------------------------------------ curation archive
     #
@@ -3460,12 +3631,17 @@ class MemoriesExtension(Extension, ABC):
         end_date: datetime | None,
         limit: int,
         offset: int,
+        cursor: DocumentCursor | None = None,
     ) -> dict:
-        """A page of the bank's documents — ``{items, total, limit, offset, total_is_estimate}``.
+        """A page of the bank's documents — ``{items, total, limit, offset, total_is_estimate, next_cursor}``.
 
-        Default: :meth:`list_documents` on the store's own registry. Postgres pages the
-        `documents` table on a connection it acquires from ``backend``."""
-        return await self.list_documents(
+        ``cursor`` resumes a walk: the page starts where the previous one ended and carries its
+        ``total`` rather than counting again. ``next_cursor`` is set when the page came back full.
+
+        Default: :meth:`list_documents` on the store's own registry, which pages by position, so the
+        cursor resumes at its ``served`` count. Postgres pages the `documents` table on a connection
+        it acquires from ``backend`` and seeks past the cursor's last row instead."""
+        page = await self.list_documents(
             bank_id=bank_id,
             search_query=search_query,
             **_tag_filter_kwargs(tags, tags_match, tag_groups),
@@ -3473,8 +3649,21 @@ class MemoriesExtension(Extension, ABC):
             start_date=start_date,
             end_date=end_date,
             limit=limit,
-            offset=offset,
+            offset=cursor.served if cursor else offset,
         )
+        if cursor:
+            page["total"] = cursor.total
+            page["total_is_estimate"] = cursor.total_is_estimate
+        served = (cursor.served if cursor else offset) + len(page["items"])
+        full = limit > 0 and len(page["items"]) == limit
+        page["next_cursor"] = (
+            DocumentCursor(
+                served=served, total=page["total"], total_is_estimate=page.get("total_is_estimate", False)
+            ).encode()
+            if full
+            else None
+        )
+        return page
 
     async def get_chunk_row(self, *, conn, fq_table, bank_id: str | None, chunk_id: str) -> Mapping[str, Any] | None:
         """One chunk by id, or ``None``: ``chunk_id, document_id, bank_id, chunk_index, chunk_text,
@@ -4596,6 +4785,36 @@ class MemoriesExtension(Extension, ABC):
         """
         return await self.get_document_record(bank_id=bank_id, document_id=document_id) is not None
 
+    async def transfer_documents_existing(
+        self, *, backend, fq_table, bank_id: str, document_ids: list[str]
+    ) -> set[str]:
+        """Which of ``document_ids`` the bank already holds — the import's conflict check for a batch.
+
+        This default asks :meth:`transfer_document_exists` once per id, in order. A store whose reads
+        are round trips should override it to ask for the whole batch at once.
+        """
+        found: set[str] = set()
+        for document_id in document_ids:
+            if await self.transfer_document_exists(
+                backend=backend, fq_table=fq_table, bank_id=bank_id, document_id=document_id
+            ):
+                found.add(document_id)
+        return found
+
+    async def restore_documents_created_at(
+        self, *, conn, fq_table, bank_id: str, created_at_by_document: dict[str, datetime]
+    ) -> None:
+        """Stamp a batch of imported documents with the creation times their archive carries.
+
+        This default calls :meth:`restore_document_created_at` once per document (and so raises its
+        ``NotImplementedError`` for a store that keeps no creation time). A store whose writes are
+        round trips should override it to rewrite the batch in one write.
+        """
+        for document_id, created_at in created_at_by_document.items():
+            await self.restore_document_created_at(
+                conn=conn, fq_table=fq_table, bank_id=bank_id, document_id=document_id, created_at=created_at
+            )
+
     async def restore_document_created_at(
         self, *, conn, fq_table, bank_id: str, document_id: str, created_at: datetime
     ) -> None:
@@ -4771,4 +4990,7 @@ __all__ = [
     "build_fact_records",
     "build_text_signals",
     "source_key",
+    "NameCount",
+    "StatsSummaryAggregates",
+    "SummaryMemory",
 ]

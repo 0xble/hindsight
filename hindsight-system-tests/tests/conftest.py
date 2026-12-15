@@ -397,6 +397,50 @@ async def scoped_bank(scoped_server) -> AsyncIterator[str]:
 PUBLISHING_SCHEMA = "systest_publishing"
 
 
+#: Its own schema, so the default server's worker never claims (and stamps) this server's tasks.
+OTEL_SCHEMA = "systest_otel"
+
+
+@pytest.fixture(scope="session")
+def otel_server(stub_server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[object]:
+    """A server with OpenTelemetry tracing on, so a caller's ``traceparent`` is honoured.
+
+    Tracing only reads incoming trace context when an OTLP endpoint is set. Nothing listens on
+    the one given here: exporting fails quietly in the background, and the stories only read the
+    trace ids the server records, never the exported spans.
+    """
+    from hindsight_system_tests.server import free_port
+
+    log_path: Path = tmp_path_factory.mktemp("otel-server") / "server.log"
+    server = start_hindsight_server(
+        stub_url=stub_server.url,
+        log_path=log_path,
+        extra_env={
+            "HINDSIGHT_API_DATABASE_SCHEMA": OTEL_SCHEMA,
+            "HINDSIGHT_API_OTEL_TRACES_ENABLED": "true",
+            "HINDSIGHT_API_OTEL_EXPORTER_OTLP_ENDPOINT": f"http://127.0.0.1:{free_port()}",
+        },
+    )
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+async def otel_client(otel_server) -> AsyncIterator[Hindsight]:
+    client = Hindsight(base_url=otel_server.url)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+async def otel_bank(otel_client: Hindsight) -> AsyncIterator[str]:
+    """A bank of this test's own on ``otel_server``, deleted when the test ends."""
+    name = f"{BANK_PREFIX}{uuid.uuid4().hex[:12]}"
+    yield name
+    with contextlib.suppress(Exception):
+        await otel_client.banks.delete_bank(name)
+
+
 @pytest.fixture(scope="session")
 def publishing_server(stub_server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[object]:
     """A server whose operation validator refuses mental-model pages that break a rule.
@@ -611,6 +655,54 @@ async def echo_primary_client(echo_primary_server) -> AsyncIterator[Hindsight]:
     client = Hindsight(base_url=echo_primary_server.url)
     yield client
     await client.aclose()
+
+
+#: Its own schema, so this chain's worker runs its page refreshes, and no other server's does.
+CHAIN_SCHEMA = "systest_chain"
+
+
+@pytest.fixture(scope="session")
+def chain_server(stub_server, tmp_path_factory: pytest.TempPathFactory) -> Iterator[object]:
+    """``echo_primary_server``'s two-model chain, with a worker, for work that runs in the background.
+
+    A page refresh is queued, not answered in the request, so the chain has to sit in the
+    process that claims it: on the shared schema the default server's single-model worker
+    would run it and the chain would never be asked.
+    """
+    run_dir = tmp_path_factory.mktemp("chain-server")
+    server = start_hindsight_server(
+        stub_url=stub_server.url,
+        log_path=run_dir / "server.log",
+        extra_env={
+            "HINDSIGHT_API_DATABASE_SCHEMA": CHAIN_SCHEMA,
+            "HINDSIGHT_API_LLM_MODEL": "stub-echo",
+            "HINDSIGHT_API_LLM_MAX_RETRIES": "0",
+            "HINDSIGHT_API_LLM_STRATEGY": '{"mode": "failover"}',
+            "HINDSIGHT_API_LLM_1_PROVIDER": "openai",
+            "HINDSIGHT_API_LLM_1_MODEL": "stub-model",
+            "HINDSIGHT_API_LLM_1_API_KEY": "stub-key",
+            "HINDSIGHT_API_LLM_1_BASE_URL": f"{stub_server.url}/v1",
+        },
+    )
+    asyncio.run(_delete_leftover_banks(server.url))
+    yield server
+    server.stop()
+
+
+@pytest.fixture
+async def chain_client(chain_server) -> AsyncIterator[Hindsight]:
+    client = Hindsight(base_url=chain_server.url)
+    yield client
+    await client.aclose()
+
+
+@pytest.fixture
+async def chain_bank(chain_client: Hindsight) -> AsyncIterator[str]:
+    """A bank of this test's own on ``chain_server``, deleted when the test ends."""
+    name = f"{BANK_PREFIX}{uuid.uuid4().hex[:12]}"
+    yield name
+    with contextlib.suppress(Exception):
+        await chain_client.banks.delete_bank(name)
 
 
 @pytest.fixture(scope="session")

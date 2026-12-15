@@ -32,12 +32,12 @@ import pytest
 
 from hindsight_api.engine.chunk_ids import build_chunk_id
 from hindsight_api.engine.db import DatabaseBackend
-from hindsight_api.extensions import OperationValidationError
 from hindsight_api.engine.memories import create_memories, get_memories, set_memories
 from hindsight_api.engine.memories.base import (
     DOC_META_FILE_STORAGE_KEY,
     DOC_META_RETAIN_PARAMS,
     META_OBSERVATION_SCOPES,
+    DocumentCursor,
     EntityPrunePassResult,
     MemoriesExtension,
     RecallArms,
@@ -46,11 +46,14 @@ from hindsight_api.engine.memories.base import (
     RetainResult,
     RetainSession,
     ScanPage,
+    StatsSummaryAggregates,
     StoredMemory,
     StoreWriteConflict,
+    SummaryMemory,
 )
 from hindsight_api.engine.memories.postgres import PostgresMemories
 from hindsight_api.engine.schema import fq_store_table
+from hindsight_api.extensions import OperationValidationError
 
 
 class InMemoryMemories(MemoriesExtension):
@@ -770,9 +773,27 @@ class InMemoryMemories(MemoriesExtension):
         # A store that carries links inline has no join table to tally.
         return {"temporal": 0, "semantic": 0, "causal": 0}
 
-    async def memories_timeseries(self, *, conn, fq_table, bank_id, time_field, trunc, since, tag_groups=None):
+    async def memories_timeseries(
+        self, *, conn, fq_table, bank_id, time_field, trunc, since, end=None, tag_groups=None
+    ):
         self.calls.append("memories_timeseries")
         return []
+
+    async def stats_summary(self, *, conn, fq_table, bank_id, start, end, entity_limit, tag_groups=None):
+        self.calls.append("stats_summary")
+
+        # A store that answers only what is cheap for it: the earliest memory. The rest stays
+        # None, which the endpoint passes on as "can't say".
+        def when(row: StoredMemory) -> datetime | None:
+            return row.mentioned_at or row.created_at
+
+        rows = sorted(
+            (r for r in self.rows.values() if (t := when(r)) is not None and start <= t < end),
+            key=lambda r: when(r),
+        )
+        return StatsSummaryAggregates(
+            first_memory=SummaryMemory(text=rows[0].text, time=when(rows[0])) if rows else None
+        )
 
     async def observation_scope_counts(self, *, conn, fq_table, bank_id, limit=100, offset=0, tag_groups=None):
         self.calls.append("observation_scope_counts")
@@ -1252,7 +1273,6 @@ async def test_retain_refuses_a_bank_the_store_has_closed_to_writes(restore_defa
 
 import inspect  # noqa: E402
 
-
 # Old page-hook names, kept only so a store written before the rename is still called; the
 # new hooks forward to them. A complete store implements the new names. Remove in 2.x.
 _DEPRECATED_ALIASES = {
@@ -1360,6 +1380,50 @@ async def test_engine_recall_routes_search_through_store(memory, request_context
     await memory.ensure_bank_profile("seam-bank", request_context=request_context)  # see #4175 above
     await memory.recall_async("seam-bank", "anything at all", request_context=request_context)
     assert "search" in store.calls  # the semantic/bm25 arm went through the interface, not SQL
+
+
+async def test_legacy_store_detail_reads(memory, request_context, restore_default_store, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    store = InMemoryMemories({})
+    set_memories(store)
+    bank = "legacy-detail"
+    await memory.ensure_bank_profile(bank, request_context=request_context)
+    uid = (await _seed(store, bank, text="legacy", fact_type="world"))[0]
+    assert (await memory.get_memory_unit(bank, uid, request_context=request_context))["text"] == "legacy"
+    assert (await memory.get_memory_units(bank, [uid], request_context=request_context)).items[uid]["text"] == "legacy"
+
+    # A legacy store cannot attest to the visibility of nested facts.
+    monkeypatch.setattr(memory, "_authorize_bank_read", AsyncMock(return_value=[{"tags": ["allowed"]}]))
+    monkeypatch.setattr(store, "get_memory_unit", AsyncMock(side_effect=AssertionError("unscoped read")))
+    assert await memory.get_memory_unit(bank, uid, request_context=request_context) is None
+    assert (await memory.get_memory_units(bank, [uid], request_context=request_context)).missing == [uid]
+
+
+async def test_legacy_store_document_page(memory, request_context, restore_default_store):
+    class LegacyStore(InMemoryMemories):
+        async def list_documents_page(
+            self,
+            *,
+            backend,
+            fq_table,
+            bank_id,
+            search_query,
+            tags,
+            tags_match,
+            tag_groups,
+            time_field,
+            start_date,
+            end_date,
+            limit,
+            offset,
+        ):
+            return {"items": [], "total": 0, "limit": limit, "offset": offset}
+
+    set_memories(LegacyStore({}))
+    await memory.ensure_bank_profile("legacy-page", request_context=request_context)
+    page = await memory.list_documents("legacy-page", offset=3, request_context=request_context)
+    assert page["offset"] == 3
 
 
 async def test_engine_list_memory_units_routes_through_store(memory, request_context, restore_default_store):
@@ -1843,7 +1907,9 @@ async def test_recall_include_entities_hydrates_names_from_registry(
             bank_id,
             "Quantum Lab",
         )
-    store.rows[fact_id] = _stored(fact_id, "the quantum lab published its results", "world", entity_ids=[str(ent_id)])
+    store.rows[fact_id] = _stored(
+        fact_id, "the quantum lab published its results", "world", tags=["team:shared"], entity_ids=[str(ent_id)]
+    )
 
     try:
         result = await memory.recall_async(
@@ -1861,6 +1927,17 @@ async def test_recall_include_entities_hydrates_names_from_registry(
             f"entity id must resolve to the registry name; got {by_id[fact_id].entities}"
         )
         assert result.entities and "Quantum Lab" in result.entities
+        scoped = await memory.recall_async(
+            bank_id=bank_id,
+            query="quantum lab results",
+            fact_type=["world"],
+            tags=["team:shared"],
+            max_tokens=4096,
+            include_entities=True,
+            max_entity_tokens=2000,
+            request_context=request_context,
+        )
+        assert not next(r for r in scoped.results if str(r.id) == fact_id).entities
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM entities WHERE bank_id = $1", bank_id)
@@ -1915,6 +1992,22 @@ async def test_recall_include_entities_omits_entityless_unit(
             f"got {by_id[without_entity_id].entities!r}"
         )
         assert result.entities and list(result.entities) == ["Quantum Lab"]
+        # Even one nonempty or unresolved posting requires scoped hydration for the batch.
+        from unittest.mock import AsyncMock
+
+        hydrate = AsyncMock(wraps=store.scoped_entity_map_for_units)
+        store.scoped_entity_map_for_units = hydrate
+        scoped = await memory.recall_async(
+            bank_id=bank_id,
+            query="lab and cafeteria",
+            fact_type=["world"],
+            tags_match="exact",
+            max_tokens=4096,
+            include_entities=True,
+            request_context=request_context,
+        )
+        assert set(hydrate.call_args.kwargs["unit_ids"]) == {with_entity_id, without_entity_id}
+        assert all(not r.entities for r in scoped.results)
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM entities WHERE bank_id = $1", bank_id)
@@ -2043,6 +2136,35 @@ async def test_recall_all_enrichments_together_through_store(
         # entities: the observation's inline id resolved to the registry name
         assert by_id[obs_id].entities == ["billing service"]
         assert result.entities and "billing service" in result.entities
+
+        # A store-owned observation carries the union of its sources' entities. A scoped
+        # reader must not receive the private source's labels, even on the inline path.
+        store.carries_entity_ids_on_result = True
+        visible_id = str(uuid.uuid4())
+        store.rows[src_id] = _stored(src_id, src_text, "world", tags=["private"], entity_ids=[str(ent_id)])
+        store.rows[visible_id] = _stored(visible_id, "shared migration", "world", tags=["shared"])
+        store.rows[obs_id] = _stored(
+            obs_id,
+            "Alice handles infra migrations",
+            "observation",
+            tags=["shared"],
+            source_memory_ids=[src_id, visible_id],
+            entity_ids=[str(ent_id)],
+        )
+        scoped = await memory.recall_async(
+            bank_id=bank_id,
+            query="Alice migration",
+            fact_type=["observation"],
+            tags=["shared"],
+            tags_match="all_strict",
+            include_entities=True,
+            include_source_facts=True,
+            request_context=request_context,
+        )
+        observation = next(r for r in scoped.results if str(r.id) == obs_id)
+        assert observation.source_fact_ids == [visible_id]
+        assert set(scoped.source_facts or {}) == {visible_id}
+        assert not observation.entities and "billing service" not in scoped.model_dump_json()
     finally:
         async with pool.acquire() as conn:
             await conn.execute("DELETE FROM entities WHERE bank_id = $1", bank_id)
@@ -3056,3 +3178,39 @@ async def test_engine_scope_patch_is_refused_by_a_store_without_support(memory, 
         await memory.update_document("d", "seam-bank", observation_scopes="shared", request_context=request_context)
     assert e.value.status_code == 400
     assert [(m.metadata or {}).get(META_OBSERVATION_SCOPES) for m in store.rows.values()] == [None]
+
+
+async def test_a_store_that_pages_by_position_walks_with_a_cursor_and_keeps_the_first_total():
+    """The document cursor is one token for every store (#7184). A store that only pages by
+    position resumes at the rows already served, and later pages keep the first page's total
+    even when the store's own count moves mid-walk."""
+    store = InMemoryMemories({})
+    store.documents = {f"doc-{i}": {"metadata": {}} for i in range(5)}
+    page_args = dict(
+        backend=None,
+        fq_table=None,
+        bank_id="b",
+        search_query=None,
+        tags=None,
+        tags_match="any_strict",
+        tag_groups=None,
+        time_field=None,
+        start_date=None,
+        end_date=None,
+        limit=2,
+        offset=0,
+    )
+    seen: list[str] = []
+    totals: list[int] = []
+    cursor = None
+    while True:
+        page = await store.list_documents_page(**page_args, cursor=DocumentCursor.decode(cursor) if cursor else None)
+        seen += [item["id"] for item in page["items"]]
+        totals.append(page["total"])
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+        store.documents[f"late-{len(seen)}"] = {"metadata": {}}  # the store's count moves mid-walk
+
+    assert seen[:5] == [f"doc-{i}" for i in range(5)]
+    assert totals == [5] * len(totals)

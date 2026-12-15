@@ -40,6 +40,8 @@ import type {
   ReflectRequest,
   ReflectResponse,
   FileRetainResponse,
+  GetMemoryUnitsResponse,
+  MemoryUnitResponse,
   ListMemoryUnitsResponse,
   BankProfileResponse,
   BankConfigResponse,
@@ -74,6 +76,7 @@ import type {
   PageBundleResponse,
   PageResponse,
   PageSearchResponse,
+  MentalModelSearchResponse,
   PageTreeResponse,
   KnowledgeBankConfigResponse,
   KnowledgeBankListResponse,
@@ -789,6 +792,42 @@ export class HindsightClient {
   }
 
   /**
+   * Fetch a single memory unit (text, metadata, entities, dates, state).
+   */
+  async getMemory(
+    bankId: string,
+    memoryId: string,
+    options?: { signal?: AbortSignal }
+  ): Promise<MemoryUnitResponse> {
+    const response = await sdk.getMemory({
+      client: this.client,
+      path: { bank_id: bankId, memory_id: memoryId },
+      signal: options?.signal,
+    });
+
+    return this.validateResponse(response, "getMemory");
+  }
+
+  /**
+   * Fetch up to 100 memory units by ID in one request. `items` maps each found
+   * ID to its unit; `missing` lists IDs that do not exist or that you cannot read.
+   */
+  async getMemories(
+    bankId: string,
+    ids: string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<GetMemoryUnitsResponse> {
+    const response = await sdk.getMemories({
+      client: this.client,
+      path: { bank_id: bankId },
+      body: { ids },
+      signal: options?.signal,
+    });
+
+    return this.validateResponse(response, "getMemories");
+  }
+
+  /**
    * Create or update a bank with disposition, missions, and operational configuration.
    */
   async createBank(
@@ -1396,8 +1435,11 @@ export class HindsightClient {
     options?: {
       tags?: string[];
       tagsMatch?: "any" | "all" | "exact";
-      /** Exclude large provenance chains with "metadata" or "content" when they are not needed. */
-      detail?: "metadata" | "content" | "full";
+      /**
+       * Exclude large provenance chains with "metadata" or "content" when they are not needed.
+       * "basic" is "metadata" without `is_stale`, which skips a scan of each model's memories.
+       */
+      detail?: "basic" | "metadata" | "content" | "full";
       limit?: number;
       offset?: number;
       /** Leave out the models that hold page content (standalone models only). */
@@ -1434,7 +1476,7 @@ export class HindsightClient {
     mentalModelId: string,
     options?: {
       /** Exclude large provenance chains with "metadata" or "content" when they are not needed. */
-      detail?: "metadata" | "content" | "full";
+      detail?: "basic" | "metadata" | "content" | "full";
       signal?: AbortSignal;
     }
   ): Promise<MentalModelResponse> {
@@ -1585,12 +1627,19 @@ export class HindsightClient {
    */
   async getPageTree(
     bankId: string,
-    options?: PageTagFilterOptions & { signal?: AbortSignal }
+    options?: PageTagFilterOptions & {
+      /** "basic" leaves `is_stale` null, which skips a scan of each page's memories. */
+      detail?: "basic" | "metadata";
+      signal?: AbortSignal;
+    }
   ): Promise<PageTreeResponse> {
     const response = await sdk.getPageTree({
       client: this.client,
       path: { bank_id: bankId },
-      query: pageTagQuery(options),
+      query: {
+        ...pageTagQuery(options),
+        ...(options?.detail !== undefined ? { detail: options.detail } : {}),
+      },
       signal: options?.signal,
     });
 
@@ -1674,6 +1723,28 @@ export class HindsightClient {
     });
 
     return this.validateResponse(response, "getPage");
+  }
+
+  /**
+   * Hybrid search (full-text + vector) over all of the bank's mental models, the ones behind pages included.
+   */
+  async searchMentalModels(
+    bankId: string,
+    query: string,
+    options?: PageTagFilterOptions & { limit?: number; signal?: AbortSignal }
+  ): Promise<MentalModelSearchResponse> {
+    const response = await sdk.searchMentalModels({
+      client: this.client,
+      path: { bank_id: bankId },
+      query: {
+        q: query,
+        ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+        ...pageTagQuery(options),
+      },
+      signal: options?.signal,
+    });
+
+    return this.validateResponse(response, "searchMentalModels");
   }
 
   /**
@@ -2201,6 +2272,8 @@ export class HindsightClient {
       q?: string;
       limit?: number;
       offset?: number;
+      /** The previous page's `next_cursor`: resumes right after it (same filters, no `offset`). */
+      cursor?: string;
       /** Time axis to filter and order by; `updated_at` is the default ordering. */
       timeField?: "created_at" | "updated_at";
       /** ISO-8601, inclusive. */
@@ -2208,7 +2281,9 @@ export class HindsightClient {
       /** ISO-8601, exclusive. */
       endDate?: string;
       signal?: AbortSignal;
-    }
+      // The tag filter reuses the page one, but here the server default `tagsMatch` is
+      // "any_strict" (untagged documents are left out); `tagGroups` is not combined with `tags`.
+    } & PageTagFilterOptions
   ): Promise<ListDocumentsResponse> {
     const response = await sdk.listDocuments({
       client: this.client,
@@ -2217,9 +2292,11 @@ export class HindsightClient {
         q: options?.q,
         limit: options?.limit,
         offset: options?.offset,
+        cursor: options?.cursor,
         time_field: options?.timeField,
         start_date: options?.startDate,
         end_date: options?.endDate,
+        ...pageTagQuery(options),
       },
       signal: options?.signal,
     });
@@ -2595,6 +2672,8 @@ export type {
   ReflectRequest,
   ReflectResponse,
   FileRetainResponse,
+  GetMemoryUnitsResponse,
+  MemoryUnitResponse,
   ListMemoryUnitsResponse,
   BankProfileResponse,
   BankConfigResponse,
@@ -2628,6 +2707,7 @@ export type {
   PageBundleResponse,
   PageResponse,
   PageSearchResponse,
+  MentalModelSearchResponse,
   PageTreeResponse,
   LabelGroupInput,
   ListDocumentsResponse,

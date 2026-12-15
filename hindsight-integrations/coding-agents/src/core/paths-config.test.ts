@@ -56,9 +56,7 @@ describe("paths.<prefix> overrides", () => {
     const work = resolve(raw, clientRepo).cfg;
     expect(work.apiUrl).toBe("http://self-hosted:8888");
     expect(work.apiToken).toBe("work-key");
-    expect(resolve({ ...raw, paths: {} }, clientRepo).cfg.apiUrl).toBe(
-      "https://api.hindsight.vectorize.io"
-    );
+    expect(resolve({ ...raw, paths: {} }, clientRepo).cfg.apiUrl).toBe("https://api.hindsight.ai");
   });
 
   it("moves a daemon-mode config to Cloud when a path entry leaves daemon mode", () => {
@@ -66,8 +64,17 @@ describe("paths.<prefix> overrides", () => {
       serverMode: "daemon" as const,
       paths: { [join(root, "work")]: { serverMode: "cloud" as const, apiToken: "k" } },
     };
-    expect(resolve(raw, clientRepo).cfg.apiUrl).toBe("https://api.hindsight.vectorize.io");
+    expect(resolve(raw, clientRepo).cfg.apiUrl).toBe("https://api.hindsight.ai");
     expect(resolve(raw, otherRepo).cfg.apiUrl).toMatch(/^http:\/\/127\.0\.0\.1:/);
+  });
+
+  it("sends extra headers only for the directory whose server needs them (#6651)", () => {
+    const headers = { "CF-Access-Client-Id": "id.access" };
+    const raw = {
+      paths: { [join(root, "work")]: { apiUrl: "https://behind-access", apiHeaders: headers } },
+    };
+    expect(resolve(raw, clientRepo).cfg.apiHeaders).toEqual(headers);
+    expect(resolve(raw, otherRepo).cfg.apiHeaders).toEqual({});
   });
 
   it("picks the longest matching prefix", () => {

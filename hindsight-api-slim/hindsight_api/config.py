@@ -212,6 +212,11 @@ ENV_LLM_STRUCTURED_OUTPUT_IN_PROMPT = "HINDSIGHT_API_LLM_STRUCTURED_OUTPUT_IN_PR
 # identify — and the off switch for an endpoint that rejects images despite its
 # model name.
 ENV_LLM_VISION = "HINDSIGHT_API_LLM_VISION"
+# The same override for one model only, so turning images on for a vision model behind a
+# gateway does not also claim the text-only reflect model reads them (#7069). Unset: falls
+# back to ENV_LLM_VISION.
+ENV_VLM_VISION = "HINDSIGHT_API_VLM_VISION"
+ENV_REFLECT_LLM_VISION = "HINDSIGHT_API_REFLECT_LLM_VISION"
 # Whether the LiteLLM-backed providers (``litellm``, ``litellmrouter``, ``bedrock``) mark the
 # prompt for the provider's prompt cache and keep one reply shape across a tool conversation.
 # Tri-state like ENV_LLM_VISION: unset turns it on for a model named "claude"; true/false
@@ -822,6 +827,7 @@ ENV_TEXT_SEARCH_EXTENSION_NATIVE_LANGUAGE = "HINDSIGHT_API_TEXT_SEARCH_EXTENSION
 ENV_TEXT_SEARCH_EXTENSION_PG_SEARCH_TOKENIZER = "HINDSIGHT_API_TEXT_SEARCH_EXTENSION_PG_SEARCH_TOKENIZER"
 ENV_TEXT_SEARCH_EXTENSION_PG_SEARCH_FUNCTION_SCHEMA = "HINDSIGHT_API_TEXT_SEARCH_EXTENSION_PG_SEARCH_FUNCTION_SCHEMA"
 ENV_LLM_OUTPUT_LANGUAGE = "HINDSIGHT_API_LLM_OUTPUT_LANGUAGE"
+ENV_QUERY_ANALYZER = "HINDSIGHT_API_QUERY_ANALYZER"
 ENV_LLM_LANGUAGE_INTEGRITY = "HINDSIGHT_API_LLM_LANGUAGE_INTEGRITY"
 ENV_QUERY_ANALYZER_LANGUAGES = "HINDSIGHT_API_QUERY_ANALYZER_LANGUAGES"
 
@@ -954,6 +960,7 @@ ENV_LLM_DEBUG_DUMP_4XX = "HINDSIGHT_API_LLM_DEBUG_DUMP_4XX"
 ENV_RETAIN_MAX_COMPLETION_TOKENS = "HINDSIGHT_API_RETAIN_MAX_COMPLETION_TOKENS"
 ENV_RETAIN_CHUNK_SIZE = "HINDSIGHT_API_RETAIN_CHUNK_SIZE"
 ENV_RETAIN_STRUCTURED_CHUNK_SIZE = "HINDSIGHT_API_RETAIN_STRUCTURED_CHUNK_SIZE"
+ENV_RETAIN_CHUNK_CONTEXT_TOKENS = "HINDSIGHT_API_RETAIN_CHUNK_CONTEXT_TOKENS"
 ENV_RETAIN_EXTRACT_CAUSAL_LINKS = "HINDSIGHT_API_RETAIN_EXTRACT_CAUSAL_LINKS"
 ENV_RETAIN_OPTIONAL_FACT_DIMENSIONS = "HINDSIGHT_API_RETAIN_OPTIONAL_FACT_DIMENSIONS"
 ENV_RETAIN_EXTRACTION_MODE = "HINDSIGHT_API_RETAIN_EXTRACTION_MODE"
@@ -1085,6 +1092,7 @@ ENV_CONSOLIDATION_SOURCE_FACTS_MAX_TOKENS_PER_OBSERVATION = (
 )
 ENV_CONSOLIDATION_RECALL_BUDGET = "HINDSIGHT_API_CONSOLIDATION_RECALL_BUDGET"
 ENV_CONSOLIDATION_MAX_ATTEMPTS = "HINDSIGHT_API_CONSOLIDATION_MAX_ATTEMPTS"
+ENV_CONSOLIDATION_MAX_OUTAGE_RETRIES = "HINDSIGHT_API_CONSOLIDATION_MAX_OUTAGE_RETRIES"
 ENV_CONSOLIDATION_USE_DECISION_MODEL = "HINDSIGHT_API_CONSOLIDATION_USE_DECISION_MODEL"
 ENV_OBSERVATIONS_MISSION = "HINDSIGHT_API_OBSERVATIONS_MISSION"
 ENV_MAX_OBSERVATIONS_PER_SCOPE = "HINDSIGHT_API_MAX_OBSERVATIONS_PER_SCOPE"
@@ -1279,6 +1287,7 @@ ENV_RECALL_BUDGET_MAX = "HINDSIGHT_API_RECALL_BUDGET_MAX"
 ENV_BM25_MIN_SCORE = "HINDSIGHT_API_BM25_MIN_SCORE"
 ENV_BM25_MAX_QUERY_TERMS = "HINDSIGHT_API_BM25_MAX_QUERY_TERMS"
 ENV_BM25_SELECTIVE_TERMS = "HINDSIGHT_API_BM25_SELECTIVE_TERMS"
+ENV_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ = "HINDSIGHT_API_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ"
 ENV_RECALL_MAX_CANDIDATES_PER_SOURCE = "HINDSIGHT_API_RECALL_MAX_CANDIDATES_PER_SOURCE"
 # Per-strategy recall boost. Prioritises specific retrieval arms (semantic,
 # bm25, graph, temporal) on recall via a human priority level — e.g.
@@ -1340,7 +1349,7 @@ DEFAULT_LLM_PROVIDER = "openai"
 
 # Provider-specific default models
 PROVIDER_DEFAULT_MODELS = {
-    "openai": "gpt-5-nano",
+    "openai": "gpt-6-luna",
     "openai-responses": "gpt-5.6",
     "anthropic": "claude-haiku-5-5",
     "gemini": "gemini-3.8-flash",
@@ -1364,16 +1373,16 @@ PROVIDER_DEFAULT_MODELS = {
     "github-copilot": "gpt-5.6-terra",
     "mock": "mock-model",
     "none": "none",
-    "litellm": "gpt-5-nano",
+    "litellm": "gpt-6-luna",
     "bedrock": "us.amazon.nova-2-lite-v1:0",
     "volcano": "doubao-pro-32k",
     "openrouter": "qwen/qwen3.5-9b",
-    "requesty": "openai/gpt-5-nano",
+    "requesty": "openai/gpt-6-luna",
     "fireworks": "accounts/fireworks/models/deepseek-v4-flash",
     "nous": "deepseek/deepseek-v4-flash",
     "xai-oauth": "grok-4.5",
 }
-DEFAULT_LLM_MODEL = "gpt-5-nano"  # Fallback if provider not in table
+DEFAULT_LLM_MODEL = "gpt-6-luna"  # Fallback if provider not in table
 # Built-in llama.cpp defaults
 DEFAULT_LLAMACPP_GPU_LAYERS = -1  # -1 = offload all layers to GPU (Metal/CUDA)
 DEFAULT_LLAMACPP_CONTEXT_SIZE = 8192
@@ -1586,6 +1595,13 @@ DEFAULT_BM25_MAX_QUERY_TERMS = 16
 # better for recall at no extra cost when stats exist; set False to opt out of
 # the catalog read and cap by position instead. Ignored when the cap is 0.
 DEFAULT_BM25_SELECTIVE_TERMS = True
+# Drop native BM25 query terms whose tenant-wide document frequency (share of
+# rows containing the term, from pg_stats) is above this ceiling, whatever the
+# query length — the cap above only prunes queries longer than the cap, so a
+# short query of common words still matches (and ts_rank_cd-ranks) a large share
+# of the bank and can push PostgreSQL off the GIN index (#6953). The rarest term
+# is always kept so the query never goes empty. 1.0 keeps every term (off).
+DEFAULT_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ = 1.0
 # Per-source candidate cap applied to each retrieval arm (semantic, BM25, graph,
 # temporal) before RRF, so a single over-expanding backend cannot fill the
 # reranker's global candidate budget on its own. 0 disables the cap.
@@ -1761,7 +1777,7 @@ DEFAULT_RERANKER_TYPESAFE_BASE_URL = "https://api.typesafe.ai"
 # Hindsight Inference: embeddings (OpenAI-compatible /v1/embeddings), reranking (Cohere-style
 # /v1/rerank) and the decision model (System One). hs-rerank-1 reranks and hs-decide-1-flash decides.
 # Keys come from the provider's own *_HINDSIGHT_API_KEY or `hindsight-admin cloud login`.
-HINDSIGHT_INFERENCE_URL = "https://inference.hindsight.vectorize.io"
+HINDSIGHT_INFERENCE_URL = "https://inference.hindsight.ai"
 DEFAULT_EMBEDDINGS_HINDSIGHT_MODEL = "hs-embed-1"
 DEFAULT_RERANKER_HINDSIGHT_MODEL = "hs-rerank-1"
 DEFAULT_RERANKER_TYPESAFE_MAX_CONCURRENT = 24
@@ -2052,6 +2068,8 @@ DEFAULT_BANK_STATS_CACHE_MAX_ENTRIES = 1024  # LRU bound across (schema, bank) k
 # Retain settings
 DEFAULT_RETAIN_MAX_COMPLETION_TOKENS = 64000  # Max tokens for fact extraction LLM call
 DEFAULT_RETAIN_CHUNK_SIZE = 3000  # Max chars per chunk for fact extraction
+# Tokens of each neighbouring chunk shown to extraction as read-only context (0 = off, #6645)
+DEFAULT_RETAIN_CHUNK_CONTEXT_TOKENS = 0
 DEFAULT_RETAIN_EXTRACT_CAUSAL_LINKS = True  # Extract causal links between facts
 # Let a fact leave when/where/who/why empty instead of filling them with "N/A" (#4457).
 # Off by default because it is not free: the four fields become `string | null` and the
@@ -2238,6 +2256,8 @@ DEFAULT_REFLECT_DEFAULT_OPTIONS: dict | None = None
 DEFAULT_MENTAL_MODEL_HISTORY_MAX_ENTRIES = 50
 DEFAULT_OBSERVATION_HISTORY_MAX_ENTRIES = 50
 DEFAULT_CONSOLIDATION_MAX_ATTEMPTS = 3  # Outer retry attempts for consolidation LLM batch calls
+# Runs a provider outage may stop on one memory before it is marked failed (#7025 follow-up)
+DEFAULT_CONSOLIDATION_MAX_OUTAGE_RETRIES = 5
 DEFAULT_CONSOLIDATION_BATCH_SIZE = 50  # Memories to load per batch (internal memory optimization)
 DEFAULT_CONSOLIDATION_MAX_MEMORIES_PER_ROUND = (
     100  # Max memories per consolidation round (0 = unlimited). Limits how long one bank holds a worker slot.
@@ -2470,6 +2490,10 @@ DEFAULT_ENABLE_RERANKING = True  # Cross-encoder rerank of the fused candidates
 # "fixed": thinking_budget = recall_budget_fixed_<level> (preserves legacy behavior)
 # "adaptive": thinking_budget = round(max_tokens * recall_budget_adaptive_<level>),
 #             clamped to [recall_budget_min, recall_budget_max]
+# How recall finds the dates in a query: text2date (a small multilingual model, numpy only) or
+# dateparser (the previous path: dateparser plus hand-written rules).
+QUERY_ANALYZERS = ("text2date", "dateparser")
+DEFAULT_QUERY_ANALYZER = "text2date"
 RECALL_BUDGET_FUNCTIONS = ("fixed", "adaptive")
 DEFAULT_RECALL_BUDGET_FUNCTION = "fixed"
 DEFAULT_RECALL_BUDGET_FIXED_LOW = 100
@@ -2866,6 +2890,18 @@ def _validate_default_timezone(name: str) -> str:
     return name
 
 
+def _validate_query_analyzer(name: str) -> str:
+    """Validate and normalize the recall query analyzer."""
+    name_lower = name.strip().lower()
+    if name_lower not in QUERY_ANALYZERS:
+        logger.warning(
+            f"Invalid query analyzer '{name}', must be one of {QUERY_ANALYZERS}. "
+            f"Defaulting to '{DEFAULT_QUERY_ANALYZER}'."
+        )
+        return DEFAULT_QUERY_ANALYZER
+    return name_lower
+
+
 def _validate_recall_budget_function(function: str) -> str:
     """Validate and normalize recall budget function."""
     function_lower = function.lower()
@@ -2960,6 +2996,23 @@ def _env_int(env_var: str) -> int | None:
     """
     raw = os.getenv(env_var)
     return int(raw) if raw else None
+
+
+def _reflect_context_budget_for(num_ctx: int, completion_cap: int | None) -> int:
+    """Reflect's context budget when it runs on Ollama with a known window (``num_ctx``).
+
+    The budget is where the loop stops gathering and synthesizes, so it must fit the window
+    Hindsight asks Ollama for (#7260). Leave room for the reply (the completion cap, or a
+    quarter of the window when uncapped), then 10% for what the estimate leaves out: tool
+    schemas, and tokenizer drift from the o200k_base count. Never above the fixed default.
+    """
+    reply = completion_cap or num_ctx // 4
+    if reply >= num_ctx:
+        logger.warning(
+            f"{ENV_REFLECT_MAX_COMPLETION_TOKENS}={reply} leaves no room in {ENV_LLM_OLLAMA_NUM_CTX}={num_ctx}: "
+            "reflect will synthesize without gathering evidence. Raise the context or lower the cap."
+        )
+    return max(1, min(DEFAULT_REFLECT_MAX_CONTEXT_TOKENS, int((num_ctx - reply) * 0.9)))
 
 
 def _env_int_or(env_var: str, default: int | None) -> int | None:
@@ -3678,6 +3731,8 @@ class HindsightConfig:
     # ParadeDB pg_search function schema (default: "paradedb", e.g. "pgsearch"
     # for certain managed PostgreSQL distributions).
     text_search_extension_pg_search_function_schema: str
+    # How recall finds the dates in a query: "text2date" (default) or "dateparser".
+    query_analyzer: str
     # Restrict dateparser's language detection in the recall temporal analyzer
     # (comma-separated ISO codes, e.g. "en" or "en,zh"). Empty keeps full
     # auto-detection across all 200+ locales. Restricting is much faster and
@@ -3756,6 +3811,10 @@ class HindsightConfig:
     # Tri-state override for "can this LLM read images?". None defers to the
     # provider's own answer; True/False overrides it. See ENV_LLM_VISION.
     llm_vision: bool | None = field(default=None, kw_only=True)
+    # Per-model versions of llm_vision: the model that reads retain attachments, and reflect's.
+    # None falls back to llm_vision. See ENV_VLM_VISION.
+    vlm_vision: bool | None = field(default=None, kw_only=True)
+    reflect_llm_vision: bool | None = field(default=None, kw_only=True)
     # Tri-state override for "mark the prompt for the cache?" on LiteLLM. None defers to the
     # model name. See ENV_LLM_LITELLM_PROMPT_CACHE.
     llm_litellm_prompt_cache: bool | None = field(default=None, kw_only=True)
@@ -4109,6 +4168,7 @@ class HindsightConfig:
     retain_max_completion_tokens: int
     retain_chunk_size: int
     retain_structured_chunk_size: int | None
+    retain_chunk_context_tokens: int
     retain_extract_causal_links: bool
     retain_optional_fact_dimensions: bool
     retain_extraction_mode: str
@@ -4180,6 +4240,7 @@ class HindsightConfig:
     consolidation_source_facts_max_tokens: int
     consolidation_source_facts_max_tokens_per_observation: int
     consolidation_max_attempts: int
+    consolidation_max_outage_retries: int
     observations_mission: str | None
     max_observations_per_scope: int
     # Per-scope observation caps overriding max_observations_per_scope.
@@ -4415,6 +4476,7 @@ class HindsightConfig:
     reranker_members: list[RerankerMemberConfig] = field(default_factory=list)
     bm25_max_query_terms: int = DEFAULT_BM25_MAX_QUERY_TERMS
     bm25_selective_terms: bool = DEFAULT_BM25_SELECTIVE_TERMS
+    text_search_extension_native_max_term_doc_freq: float = DEFAULT_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ
 
     # Webhook SSRF hardening (static, server-level only — deliberately NOT
     # per-bank configurable: a tenant must not be able to re-open the private
@@ -4974,6 +5036,7 @@ class HindsightConfig:
             "graph_seed_min_similarity",
             "temporal_semantic_min_similarity",
             "semantic_link_min_similarity",
+            "text_search_extension_native_max_term_doc_freq",
         ):
             value = getattr(self, field_name)
             if not 0.0 <= value <= 1.0:
@@ -5059,7 +5122,7 @@ class HindsightConfig:
                     "  1. Install local ML deps: pip install hindsight-api[local-ml]\n"
                     "  2. Use a remote provider instead:\n"
                     "     HINDSIGHT_API_EMBEDDINGS_PROVIDER=openai (or gemini, tei)\n"
-                    "     HINDSIGHT_API_RERANKER_PROVIDER=none (or tei)",
+                    "     HINDSIGHT_API_RERANKER_PROVIDER=rrf (or tei)",
                     " and ".join(missing),
                 )
 
@@ -5094,6 +5157,30 @@ class HindsightConfig:
     def from_env(cls) -> "HindsightConfig":
         """Create configuration from environment variables."""
         config = cls._read_env(os.getenv)
+        # Unset, the reflect budget follows Ollama's window when reflect or a page refresh can
+        # run on Ollama: the fixed default overran a smaller window (#7260). num_ctx only
+        # reaches the ollama provider, so other providers keep the default. Every chain
+        # member counts, since a failover member gets the same prompt; a member of a chain
+        # reflect does not use only makes the budget safer, never too big. Here rather than
+        # in _read_env, which runs again per embeddings side.
+        if _env_int_or(ENV_REFLECT_MAX_CONTEXT_TOKENS, None) is None and config.llm_ollama_num_ctx is not None:
+            reflect_provider = config.reflect_llm_provider or config.llm_provider
+            providers = [
+                reflect_provider,
+                config.mental_model_refresh_llm_provider or reflect_provider,
+                *(
+                    m.provider
+                    for m in (
+                        *config.llm_members,
+                        *config.reflect_llm_members,
+                        *config.mental_model_refresh_llm_members,
+                    )
+                ),
+            ]
+            if any(p.lower() == "ollama" for p in providers):
+                config.reflect_max_context_tokens = _reflect_context_budget_for(
+                    config.llm_ollama_num_ctx, config.reflect_max_completion_tokens
+                )
         # Sides first: when both replace the main embeddings config, its provider never
         # embeds anything, and validate() skips its dependency checks.
         config.query_embeddings = cls._embeddings_side_from_env(EMBEDDINGS_SIDE_QUERY)
@@ -5186,6 +5273,7 @@ class HindsightConfig:
                 ENV_TEXT_SEARCH_EXTENSION_PG_SEARCH_FUNCTION_SCHEMA,
                 DEFAULT_TEXT_SEARCH_EXTENSION_PG_SEARCH_FUNCTION_SCHEMA,
             ),
+            query_analyzer=_validate_query_analyzer(os.getenv(ENV_QUERY_ANALYZER, DEFAULT_QUERY_ANALYZER)),
             query_analyzer_languages=(
                 [code.strip().lower() for code in raw.split(",") if code.strip()] or None
                 if (raw := os.getenv(ENV_QUERY_ANALYZER_LANGUAGES, "").strip())
@@ -5242,6 +5330,8 @@ class HindsightConfig:
             llm_send_bank_as_user=os.getenv(ENV_LLM_SEND_BANK_AS_USER, str(DEFAULT_LLM_SEND_BANK_AS_USER)).lower()
             in ("true", "1"),
             llm_vision=_parse_tristate_bool(ENV_LLM_VISION, os.getenv(ENV_LLM_VISION)),
+            vlm_vision=_parse_tristate_bool(ENV_VLM_VISION, os.getenv(ENV_VLM_VISION)),
+            reflect_llm_vision=_parse_tristate_bool(ENV_REFLECT_LLM_VISION, os.getenv(ENV_REFLECT_LLM_VISION)),
             llm_litellm_prompt_cache=_parse_tristate_bool(
                 ENV_LLM_LITELLM_PROMPT_CACHE, os.getenv(ENV_LLM_LITELLM_PROMPT_CACHE)
             ),
@@ -5688,6 +5778,11 @@ class HindsightConfig:
                 DEFAULT_BM25_MAX_QUERY_TERMS,
             ),
             bm25_selective_terms=_parse_boolean_env(ENV_BM25_SELECTIVE_TERMS, DEFAULT_BM25_SELECTIVE_TERMS),
+            text_search_extension_native_max_term_doc_freq=_parse_non_negative_float(
+                ENV_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ,
+                os.getenv(ENV_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ),
+                DEFAULT_TEXT_SEARCH_EXTENSION_NATIVE_MAX_TERM_DOC_FREQ,
+            ),
             recall_max_candidates_per_source=int(
                 os.getenv(ENV_RECALL_MAX_CANDIDATES_PER_SOURCE, str(DEFAULT_RECALL_MAX_CANDIDATES_PER_SOURCE))
             ),
@@ -5980,6 +6075,9 @@ class HindsightConfig:
                 ENV_RETAIN_STRUCTURED_CHUNK_SIZE,
                 os.getenv(ENV_RETAIN_STRUCTURED_CHUNK_SIZE),
             ),
+            retain_chunk_context_tokens=int(
+                os.getenv(ENV_RETAIN_CHUNK_CONTEXT_TOKENS, str(DEFAULT_RETAIN_CHUNK_CONTEXT_TOKENS))
+            ),
             retain_extract_causal_links=os.getenv(
                 ENV_RETAIN_EXTRACT_CAUSAL_LINKS, str(DEFAULT_RETAIN_EXTRACT_CAUSAL_LINKS)
             ).lower()
@@ -6257,6 +6355,10 @@ class HindsightConfig:
             consolidation_max_attempts=int(
                 os.getenv(ENV_CONSOLIDATION_MAX_ATTEMPTS, str(DEFAULT_CONSOLIDATION_MAX_ATTEMPTS))
             ),
+            # At least 1: 1 marks a fact failed on its first outage, as before #7025.
+            consolidation_max_outage_retries=max(
+                1, int(os.getenv(ENV_CONSOLIDATION_MAX_OUTAGE_RETRIES, str(DEFAULT_CONSOLIDATION_MAX_OUTAGE_RETRIES)))
+            ),
             observations_mission=os.getenv(ENV_OBSERVATIONS_MISSION) or DEFAULT_OBSERVATIONS_MISSION,
             max_observations_per_scope=int(
                 os.getenv(ENV_MAX_OBSERVATIONS_PER_SCOPE, str(DEFAULT_MAX_OBSERVATIONS_PER_SCOPE))
@@ -6363,7 +6465,7 @@ class HindsightConfig:
                 DEFAULT_MENTAL_MODEL_DELTA_GATE_MAX_MEMORIES,
             ),
             reflect_max_context_tokens=int(
-                os.getenv(ENV_REFLECT_MAX_CONTEXT_TOKENS, str(DEFAULT_REFLECT_MAX_CONTEXT_TOKENS))
+                os.getenv(ENV_REFLECT_MAX_CONTEXT_TOKENS) or DEFAULT_REFLECT_MAX_CONTEXT_TOKENS
             ),
             reflect_wall_timeout=int(os.getenv(ENV_REFLECT_WALL_TIMEOUT, str(DEFAULT_REFLECT_WALL_TIMEOUT))),
             reflect_mission=os.getenv(ENV_REFLECT_MISSION) or None,

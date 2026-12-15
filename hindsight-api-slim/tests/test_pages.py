@@ -376,6 +376,32 @@ class TestTree:
         assert roots["Loose"]["is_stale"] is True
 
     @pytest.mark.memory_backend_incompatible
+    async def test_detail_basic_skips_the_staleness_check(self, api_client, memory, kb_bank):
+        """Metadata-only callers can skip the scope scan with detail=basic (#6258); default keeps it."""
+        bank_id, ids = kb_bank
+        await self._insert_memory(memory, bank_id, [])
+        base = f"/v1/default/banks/{_enc(bank_id)}"
+
+        tree = await api_client.get(f"{base}/pages/tree", params={"detail": "basic"})
+        assert tree.status_code == 200, tree.text
+        loose = next(r for r in tree.json()["roots"] if r["name"] == "Loose")
+        assert loose.get("is_stale") is None
+        mm_id = loose["mental_model_id"]
+
+        listed = await api_client.get(f"{base}/mental-models", params={"detail": "basic"})
+        assert listed.status_code == 200, listed.text
+        assert all(m.get("is_stale") is None for m in listed.json()["items"])
+        one = await api_client.get(f"{base}/mental-models/{mm_id}", params={"detail": "basic"})
+        assert one.status_code == 200, one.text
+        assert one.json()["id"] == mm_id and one.json().get("is_stale") is None
+
+        # Default unchanged: the same reads still answer is_stale.
+        tree = await api_client.get(f"{base}/pages/tree")
+        assert next(r for r in tree.json()["roots"] if r["name"] == "Loose")["is_stale"] is True
+        listed = await api_client.get(f"{base}/mental-models")
+        assert next(m for m in listed.json()["items"] if m["id"] == mm_id)["is_stale"] is True
+
+    @pytest.mark.memory_backend_incompatible
     async def test_tree_agrees_with_the_exact_per_model_check(self, api_client, memory, kb_bank, request_context):
         """The tree and the single-model read answer the same question.
 
@@ -1107,6 +1133,34 @@ class TestMoveRenameDelete:
         )
         assert resp.status_code == 200, resp.text
         assert resp.json()["parent_id"] == ids.policies
+
+    async def test_move_onto_a_taken_page_name_is_a_conflict(self, api_client, kb_bank, memory, request_context):
+        """Moving a page into a folder that already holds that name is a 409, as
+        creating it there is, not a 500 a client retries forever (#6920). The
+        rename sent with it rolls back too."""
+        bank_id, ids = kb_bank
+        resp = await api_client.patch(
+            f"/v1/default/banks/{_enc(bank_id)}/pages/nodes/{ids.loose}",
+            json={"name": "ORDERS", "parent_id": ids.runbooks},
+        )
+        assert resp.status_code == 409, resp.text
+        assert "ORDERS" in resp.json()["detail"]
+        node = next(
+            n for n in await memory.list_page_nodes(bank_id, request_context=request_context) if n["id"] == ids.loose
+        )
+        assert node["name"] == "Loose"
+        assert node["parent_id"] is None
+
+    async def test_rename_onto_a_taken_page_name_is_a_conflict(self, api_client, kb_bank, memory, request_context):
+        bank_id, ids = kb_bank
+        await memory.create_page(
+            bank_id, "Refunds", "Refund policy?", "", parent_id=ids.policies, request_context=request_context
+        )
+        resp = await api_client.patch(
+            f"/v1/default/banks/{_enc(bank_id)}/pages/nodes/{ids.billing}",
+            json={"name": "refunds"},
+        )
+        assert resp.status_code == 409, resp.text
 
     async def test_move_cycle_rejected(self, api_client, kb_bank):
         bank_id, ids = kb_bank
@@ -2249,3 +2303,65 @@ async def test_store_written_before_rename_still_serves_pages():
     await MemoriesExtension.list_pages(store, "b")
     assert calls == ["index", "delete", "search", "semantic", "list"]
     assert KnowledgePageMatch is PageMatch and KnowledgePageRef is PageRef
+
+
+class TestMentalModelSearch:
+    """`/mental-models/search` is page search over every mental model, standalone ones included."""
+
+    async def test_search_id_detail(self, api_client, memory, kb_bank, request_context):
+        bank, _ = kb_bank
+        await memory.create_mental_model(
+            bank, "Search", "What?", "Answer", mental_model_id="search", request_context=request_context
+        )
+        response = await api_client.get(
+            f"/v1/default/banks/{_enc(bank)}/mental-models/search", params={"detail": "metadata"}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["id"] == "search"
+
+    async def test_finds_standalone_and_page_backed_models(self, api_client, memory, kb_bank, request_context):
+        bank_id, ids = kb_bank
+        standalone = await memory.create_mental_model(
+            bank_id,
+            "Refunds",
+            "How are refunds handled?",
+            "# Refunds\n\nRefunds go out within 14 days.",
+            tags=["type:policy"],
+            request_context=request_context,
+        )
+        await memory.wait_for_background_tasks()
+
+        resp = await api_client.get(
+            f"/v1/default/banks/{_enc(bank_id)}/mental-models/search", params={"q": "refunds billing", "limit": 10}
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        found = {r["id"] for r in body["results"]}
+        # Keyed by mental model id, never by page id.
+        assert standalone["id"] in found
+        assert not found & {ids.orders, ids.billing, ids.loose}
+        assert body["results"][0]["id"] == standalone["id"]
+        assert body["results"][0]["source_query"] == "How are refunds handled?"
+        assert body["total"] == len(body["results"])
+        scores = [r["score"] for r in body["results"]]
+        assert scores == sorted(scores, reverse=True) and all(0.0 < s <= 1.0 for s in scores)
+
+        # Page search still leaves the standalone model out.
+        pages = await api_client.get(f"/v1/default/banks/{_enc(bank_id)}/pages/search", params={"q": "refunds"})
+        assert standalone["id"] not in {r["mental_model_id"] for r in pages.json()["results"]}
+
+        # Same tag filter as page search.
+        tagged = await api_client.get(
+            f"/v1/default/banks/{_enc(bank_id)}/mental-models/search",
+            params={"q": "orders refunds", "tags": "type:runbook", "tags_match": "any_strict"},
+        )
+        assert {r["id"] for r in tagged.json()["results"]} == {ids.orders_mm}
+
+    async def test_search_denied(self, api_client, kb_bank, memory, monkeypatch):
+        bank_id, _ = kb_bank
+        validator = _kb_validator(reject_read=BankReadOperation.SEARCH_MENTAL_MODELS)
+        monkeypatch.setattr(memory, "_operation_validator", validator)
+        resp = await api_client.get(f"/v1/default/banks/{_enc(bank_id)}/mental-models/search", params={"q": "orders"})
+        assert resp.status_code == 403, resp.text
+        assert "Orders" not in resp.text
+        assert _read_ops(validator) == [BankReadOperation.SEARCH_MENTAL_MODELS]

@@ -36,7 +36,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse, urlunparse
 
-from openai import APIConnectionError, APIStatusError, AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, AsyncOpenAI, Timeout
 
 from hindsight_api.config import get_config
 from hindsight_api.engine.bank_attribution import apply_bank_attribution
@@ -49,6 +49,7 @@ from hindsight_api.engine.llm_interface import (
 )
 from hindsight_api.engine.llm_trace import LLMResponseUsage, stash_response_usage
 from hindsight_api.engine.llm_transport import build_sdk_timeout, describe_llm_error
+from hindsight_api.engine.llm_wrapper import validate_reply
 from hindsight_api.engine.providers.llm_debug import dump_request_on_4xx
 from hindsight_api.engine.providers.openai_compatible_headers import with_openai_compatible_user_agent
 
@@ -68,6 +69,7 @@ from hindsight_api.metrics import get_metrics_collector
 from hindsight_api.worker.stage import set_stage
 
 from ..response_models import LLMCallResult
+from .tools_via_schema import with_schema_on_turn
 
 logger = logging.getLogger(__name__)
 
@@ -157,8 +159,11 @@ def _inject_schema_into_input(input_items: list[dict[str, Any]], schema: dict[st
     """
     schema_msg = (
         f"\n\nYou must respond with valid JSON matching this schema:\n"
-        f"{json.dumps(schema, indent=2, ensure_ascii=False)}"
+        f"{json.dumps(schema, separators=(',', ':'), ensure_ascii=False)}"
     )
+    on_turn = with_schema_on_turn(input_items, schema_msg)
+    if on_turn is not None:
+        return on_turn
     items = [dict(item) for item in input_items]
     for item in items:
         if not isinstance(item.get("content"), str):
@@ -235,8 +240,9 @@ class OpenAIResponsesLLM(LLMInterface):
             else:
                 client_kwargs["base_url"] = self.base_url
         if self.timeout:
-            # Per-phase so the connect leg is capped independently (issue #3881).
-            client_kwargs["timeout"] = build_sdk_timeout(self.timeout)
+            # Per-phase so the connect leg is capped independently (issue #3881), built with
+            # openai's own Timeout so it works on openai 3.x (httpx2) and 2.x (httpx) (#7065).
+            client_kwargs["timeout"] = build_sdk_timeout(self.timeout, Timeout)
 
         self._client = AsyncOpenAI(**client_kwargs)
         logger.info(
@@ -530,7 +536,7 @@ class OpenAIResponsesLLM(LLMInterface):
 
             if response_format is not None:
                 json_data = json.loads(_strip_code_fences(content))
-                result: Any = json_data if skip_validation else response_format.model_validate(json_data)
+                result: Any = json_data if skip_validation else validate_reply(response_format, json_data)
             else:
                 result = content
 

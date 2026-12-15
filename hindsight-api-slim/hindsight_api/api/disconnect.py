@@ -15,14 +15,15 @@ it still owns the real ``receive`` channel. For the routes it monitors (see
 token on the ASGI ``scope``.
 Every monitored route cancels its task outright when the token trips, because
 work parked inside one await (the LLM semaphore, the provider, its retries) never
-reaches a checkpoint — see ``run_task_cancellable_on_disconnect``. Recall and
-reflect also copy the token onto their ``RequestContext`` so the engine checks it
-at stage boundaries, which is what stops work running in worker threads. Either
-way, abandoned work stops instead of running to completion.
+reaches a checkpoint — see ``run_task_cancellable_on_disconnect``. Recall, reflect
+and page / mental-model search also copy the token onto their ``RequestContext`` so
+the engine checks it at stage boundaries, which is what stops work running in worker
+threads. Either way, abandoned work stops instead of running to completion.
 
-It only wraps recall, reflect, the retain POST, the graph GET and knowledge-bank
-search; every other request — uploads, MCP streams, etc. — passes straight
-through untouched, so there is no buffering or latency cost elsewhere. The pump
+It only wraps recall, reflect, the retain POST, the graph GET, the observation tree,
+knowledge-bank search and page / mental-model search; every other request — uploads,
+MCP streams, etc. — passes straight through untouched, so there is no buffering or
+latency cost elsewhere. The pump
 queue is bounded at one message so a monitored request's body is never held in
 memory ahead of the app reading it.
 """
@@ -48,8 +49,14 @@ _CLIENT_DISCONNECTED_REASON = "client disconnected"
 # document IDs and could buffer a request unrelated to recall, reflect or retain.
 _MONITORED_OPERATION_PATH = re.compile(
     r"^(?:(?!/v1/default/banks/).)*/v1/default/banks/[^/]+/"
-    r"(?P<operation>memories/recall|reflect|private/(?:recall|reflect)|memories|graph)/?\Z",
+    r"(?P<operation>memories/recall|reflect|private/(?:recall|reflect)|memories|graph|observations/tree"
+    r"|pages/search|knowledge-base/search|mental-models/search)/?\Z",
     re.DOTALL,
+)
+# GET-only reads: the graph, the observation tree behind the Observations tab (#7029), and page /
+# mental-model search plus the deprecated page-search alias (#7213).
+_GET_ONLY_OPERATIONS = frozenset(
+    {"graph", "observations/tree", "pages/search", "knowledge-base/search", "mental-models/search"}
 )
 # Knowledge-bank search is a read queued in the same kind of admission lane. Match the exact
 # route so a document or file path that merely ends in /search is never buffered.
@@ -82,7 +89,7 @@ def _should_monitor(scope: Scope) -> bool:
         return False
     # The graph read behind the control plane's Memories tabs: several MB and
     # seconds of work on a big bank, abandoned whenever the user switches tab.
-    if matched["operation"] == "graph":
+    if matched["operation"] in _GET_ONLY_OPERATIONS:
         return scope.get("method") == "GET"
     return matched["operation"] != "memories" or scope.get("method") == "POST"
 

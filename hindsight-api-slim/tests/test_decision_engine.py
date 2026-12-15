@@ -6,8 +6,10 @@ verdicts it reads from the answers. The engine asks them in every provider's wir
 which providers reflect itself runs on is MemoryEngine's call (test_reflect_decision_model_switch).
 """
 
+import asyncio
 import base64
 import json as jsonlib
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -16,8 +18,8 @@ from unittest.mock import patch
 import pytest
 
 from hindsight_api.engine.aiohttp_session import UpstreamHTTPError
-from hindsight_api.engine.decision_model import DecisionModel
-from hindsight_api.engine.remote_retry import RetryPolicy
+from hindsight_api.engine.decision_model import DecisionModel, DecisionModelUnavailableError
+from hindsight_api.engine.remote_retry import RetryPolicy, is_transient_remote_error
 from hindsight_api.engine.token_encoding import count_tokens
 
 
@@ -176,6 +178,26 @@ class TestSufficiency:
 
         assert await _engine(session).evidence_is_sufficient("q", "evidence words " * 20_000) is True
         assert len(session.refused) == 1 and len(session.posted) == 1
+
+    @pytest.mark.asyncio
+    async def test_an_endpoint_that_fits_requests_reads_the_whole_evidence(self):
+        """#6555: Hindsight Inference fits requests itself, yet the evidence was cut to Jev's 26k, so a
+        reflect's later rounds never reached the verdict and the loop ran to its iteration cap."""
+        session = _SufficiencySession(2.0, None)
+        evidence = "evidence words " * 20_000 + "the newest round"
+
+        assert await _engine(session, max_request_tokens=None).evidence_is_sufficient("q", evidence) is True
+        assert "the newest round" in session.posted[0]["state"], "nothing was cut"
+
+    @pytest.mark.asyncio
+    async def test_an_endpoint_that_fits_requests_and_still_refuses_is_cut_to_the_default_budget(self):
+        session = _SufficiencySession(2.0, None)
+        session.window = 64_000
+
+        engine = _engine(session, max_request_tokens=None)
+        assert await engine.evidence_is_sufficient("q", "evidence words " * 20_000) is True
+        assert len(session.refused) == 1, "the whole evidence first, then the 26k budget"
+        assert count_tokens(session.posted[0]["state"]) <= DecisionModel.MAX_QUESTION_TOKENS
 
 
 def _picture(label: str, size: tuple[int, int], fmt: str = "PNG", progressive: bool = False):
@@ -389,3 +411,125 @@ class TestEveryProvider:
         scores = await engine.rank("q", ["a", "b"])
         assert scores[1] > scores[0]
         assert session.urls == ["https://cf.example/ai/run/@cf/cloudflare/jev-latest"]
+
+
+class _DownSession(_SufficiencySession):
+    """Refuses the first ``fail_first`` requests with ``status``, then answers."""
+
+    def __init__(self, status: int, fail_first: int):
+        super().__init__(2.0, None)
+        self.status = status
+        self.fail_first = fail_first
+
+    def post(self, url, headers=None, json: Any = None):
+        if len(self.refused) < self.fail_first:
+            self.refused.append(json)
+            raise UpstreamHTTPError(self.status, "unavailable", {}, url)
+        return super().post(url, headers=headers, json=json)
+
+
+def _fast_retries(max_retries: int = 2) -> RetryPolicy:
+    return RetryPolicy(max_retries=max_retries, initial_backoff=0.001, max_backoff=0.001)
+
+
+class TestEndpointDown:
+    """#7251: with the endpoint down, every request waited out its own retries before falling back."""
+
+    @pytest.mark.asyncio
+    async def test_a_request_that_fails_its_retries_stops_the_next_ones_being_sent(self):
+        session = _DownSession(503, fail_first=10**6)
+        engine = _engine(session, retry_policy=_fast_retries())
+
+        with pytest.raises(UpstreamHTTPError):
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert len(session.refused) == 3, "one request, all its attempts"
+
+        with pytest.raises(DecisionModelUnavailableError):
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert len(session.refused) == 3, "nothing sent while the endpoint is down"
+
+    @pytest.mark.asyncio
+    async def test_the_refusal_reads_as_a_provider_outage(self):
+        """A page refresh that hits it must fail as temporary, not pause automatic refresh (#6674)."""
+        session = _DownSession(503, fail_first=10**6)
+        engine = _engine(session, retry_policy=_fast_retries())
+        with pytest.raises(UpstreamHTTPError):
+            await engine.evidence_is_sufficient("q", "evidence")
+
+        with pytest.raises(DecisionModelUnavailableError) as refused:
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert is_transient_remote_error(refused.value)
+
+    @pytest.mark.asyncio
+    async def test_requests_already_retrying_stop_once_one_marks_it_down(self):
+        session = _DownSession(503, fail_first=10**6)
+        engine = _engine(session, retry_policy=_fast_retries(max_retries=4))
+
+        results = await asyncio.gather(
+            *(engine.evidence_is_sufficient("q", "evidence") for _ in range(4)), return_exceptions=True
+        )
+        assert all(isinstance(r, Exception) for r in results)
+        assert len(session.refused) < 4 * 5, "the others gave up instead of using up their own retries"
+
+    @pytest.mark.asyncio
+    async def test_a_request_queued_for_a_slot_is_not_sent_once_it_is_down(self):
+        session = _DownSession(503, fail_first=10**6)
+        engine = _engine(session, retry_policy=_fast_retries())
+        engine._down_until = time.monotonic() + 30
+        engine._ask_guarded = engine._ask_traced  # type: ignore[method-assign]  # skip the early check
+
+        with patch("hindsight_api.engine.decision_model.record_decision_call") as traced:
+            with pytest.raises(DecisionModelUnavailableError):
+                await engine.evidence_is_sufficient("q", "evidence")
+        assert session.refused == []
+        traced.assert_not_called()  # never sent, so no failed call in the trace
+
+    @pytest.mark.asyncio
+    async def test_a_rate_limit_that_outlasts_the_retries_does_not_mark_it_down(self):
+        """The endpoint is up, only busy: the next request still goes out."""
+        session = _DownSession(429, fail_first=3)
+        engine = _engine(session, retry_policy=_fast_retries())
+
+        with pytest.raises(UpstreamHTTPError):
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert await engine.evidence_is_sufficient("q", "evidence") is True
+
+    @pytest.mark.asyncio
+    async def test_a_rate_limit_the_retries_ride_out_does_not_mark_it_down(self):
+        session = _DownSession(429, fail_first=2)
+        engine = _engine(session, retry_policy=_fast_retries())
+
+        assert await engine.evidence_is_sufficient("q", "evidence") is True
+        assert await engine.evidence_is_sufficient("q", "evidence") is True
+        assert len(session.posted) == 2
+
+    @pytest.mark.asyncio
+    async def test_a_refused_request_does_not_mark_it_down(self):
+        """A 4xx is the request's fault, not the endpoint's: the next request still goes out."""
+        session = _DownSession(401, fail_first=1)
+        engine = _engine(session, retry_policy=_fast_retries())
+
+        with pytest.raises(UpstreamHTTPError):
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert await engine.evidence_is_sufficient("q", "evidence") is True
+
+    @pytest.mark.asyncio
+    async def test_requests_go_out_again_after_the_cooldown(self):
+        session = _DownSession(503, fail_first=3)
+        engine = _engine(session, retry_policy=_fast_retries())
+        engine.DOWN_COOLDOWN_SECONDS = 0.0
+
+        with pytest.raises(UpstreamHTTPError):
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert await engine.evidence_is_sufficient("q", "evidence") is True
+
+    @pytest.mark.asyncio
+    async def test_a_client_its_caller_retries_is_never_marked_down(self):
+        """The deprecated typesafe reranker retries the whole call itself (max_retries=0 here):
+        one 429 must not take recall's ranking away for the cooldown."""
+        session = _DownSession(429, fail_first=1)
+        engine = _engine(session, retry_policy=RetryPolicy(max_retries=0))
+
+        with pytest.raises(UpstreamHTTPError):
+            await engine.evidence_is_sufficient("q", "evidence")
+        assert await engine.evidence_is_sufficient("q", "evidence") is True

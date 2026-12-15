@@ -98,3 +98,13 @@ create-only verdicts. An incomplete mock response otherwise enters correction
 and fails closed on an unaudited provider, hiding observations in unrelated
 document-history and tag-invalidation tests. Preserve those full native engine
 regressions and the direct dynamic-schema check, not a mock correction bypass.
+
+## v1.3.2 Fact-Verdict Adaptation
+
+Keep the released per-verdict strict schema and the minute-level, bank-zone
+temporal ordering. A non-older `changes` or `ends` verdict with blank replacement
+text uses the same single-completion correction budget as malformed responses.
+The repair names the affected short fact and observation IDs without quoting the
+completion. An older fact can still add a dated earlier state without replacement
+text. `tests/test_consolidation_fact_format.py` checks both paths and that a
+second blank answer fails the batch rather than settling the fact.

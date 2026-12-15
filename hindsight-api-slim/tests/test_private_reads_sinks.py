@@ -476,3 +476,21 @@ def test_private_provider_factory_rejects_opaque_subprocess_before_construction(
     with private_read_scope(), pytest.raises(PrivateReadUnsupportedError):
         create_llm_provider(provider="claude-code", api_key="", base_url="", model="fixture", reasoning_effort=None)
     constructor.assert_not_called()
+
+
+def test_default_date_analyzer_keeps_private_query_out_of_child(monkeypatch):
+    from datetime import datetime, timezone
+
+    from hindsight_api.engine.query_analyzer import Text2DateQueryAnalyzer
+    from hindsight_api.private_reads import private_read_scope
+
+    analyzer = Text2DateQueryAnalyzer()
+
+    def unexpected_load():
+        pytest.fail("private text reached the subprocess analyzer")
+
+    monkeypatch.setattr(analyzer, "load", unexpected_load)
+    with private_read_scope():
+        result = analyzer.analyze("What happened yesterday?", datetime(2026, 12, 13, tzinfo=timezone.utc))
+    assert result.temporal_constraint is not None
+    assert result.temporal_constraint.start_date.date().isoformat() == "2026-12-12"

@@ -24,16 +24,16 @@ import math
 import re
 import time
 import uuid
-from collections import defaultdict
+from collections import defaultdict, deque
 from collections.abc import Callable, Iterable
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime, timezone, tzinfo
+from datetime import datetime, timedelta, timezone, tzinfo
 from enum import StrEnum
 from fnmatch import fnmatchcase
 from itertools import combinations
 from threading import Lock
-from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Awaitable, Callable, ClassVar, Literal, cast
 
 import asyncpg
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PrivateAttr, ValidationError, field_validator
@@ -85,6 +85,10 @@ from ..llm_trace import (
 from ..llm_wrapper import sanitize_llm_output
 from ..memories import FactRecord, StoredMemory, get_memories
 from ..memories.base import MemoryTextSize
+
+# Safe only while memory_engine imports consolidation inside functions, never at module level.
+from ..memory_engine import _CONSOLIDATION_RETRY_BACKOFF_MAX_SECONDS
+from ..remote_retry import is_transient_remote_error, status_code_of
 from ..response_models import Budget
 from ..retain import embedding_utils
 from ..schema import fq_memory_store_table, fq_table
@@ -292,9 +296,12 @@ _DEDUP_TOP_K = 5
 class _DedupDecision(BaseModel):
     """Focused 1-by-1 verdict for whether a new observation duplicates an existing one."""
 
+    # Keys stay in alphabetical order, matching the prompt: Ollama's native path sorts schema
+    # properties alphabetically (ollama/ollama#18717), and a prompt that shows another order
+    # makes the model run on inside "text" (#6952).
     action: Literal["merge", "keep"] = "keep"
-    text: str = ""  # the synthesized merged observation (when action == "merge")
     reason: str = ""
+    text: str = ""  # the synthesized merged observation (when action == "merge")
 
     @field_validator("action", mode="before")
     @classmethod
@@ -329,10 +336,10 @@ stored, and it is highly similar to an EXISTING one:
 Respond with ONLY one valid JSON object matching one of these shapes:
 
 For duplicate facts:
-{{"action": "merge", "text": "...", "reason": "..."}}
+{{"action": "merge", "reason": "...", "text": "..."}}
 
 For distinct facts:
-{{"action": "keep", "text": "", "reason": "..."}}
+{{"action": "keep", "reason": "...", "text": ""}}
 
 Do NOT use key=value lines, markdown fences, or any text outside the JSON object.
 
@@ -437,6 +444,9 @@ async def _dedup_probe(
             return _DedupOutcome(best_id=None, merged_text="", should_merge=False)
         anchor_emb_str = str(embs[0])
     if hasattr(pool, "acquire"):
+        # Dedup reads only the dense arm over observations: no keyword, no graph, no temporal window.
+        # The keyword arm would rank every matching observation just to be thrown away, which on
+        # large banks costs seconds per probe (#7368).
         grouped = await get_memories().recall_unified(
             conn=pool,
             bank_id=bank_id,
@@ -448,6 +458,7 @@ async def _dedup_probe(
             tags_match="all_strict" if tags else "any",
             enable_graph=False,
             temporal_window=None,
+            enable_text_search=False,
         )
         candidates = grouped["observation"].semantic
     else:
@@ -1115,16 +1126,18 @@ async def _live_source_ids(pool: DatabaseBackend, bank_id: str, unit_ids: list[A
 
     One read for a whole set, so a response's actions are checked together rather than one read
     each. It only decides whether the (slow) embed is worth spending: the authoritative,
-    FOR SHARE liveness check still runs inside the write transaction. Outside a transaction the
-    share lock this reads with ends with the statement, so nothing is held.
+    FOR SHARE liveness check still runs inside the write transaction, after the write set is
+    locked in order. So this reads without row locks: a multi-row ``FOR SHARE`` takes them one
+    at a time, outside the #5433 lock order, and deadlocked against a retain relabelling the
+    same document (#7018).
     """
     if not unit_ids:
         return set()
     async with acquire_with_retry(pool) as conn:
-        # Reuse the fork's ordered/dialect-aware liveness boundary. The upstream
-        # SQL store helper takes unordered share locks, which would reintroduce
-        # the retain/consolidation deadlock before the retried apply phase.
-        live = await _filter_live_source_memories(conn, bank_id, unit_ids)
+        # Lock-free read (#7018). The ordered, dialect-aware FOR SHARE check
+        # (_filter_live_source_memories) still decides liveness inside the apply
+        # transaction, so this preflight is advisory and cannot take locks out of order.
+        live = await get_memories().live_memory_ids(conn=conn, fq_table=fq_table, bank_id=bank_id, unit_ids=unit_ids)
     return {str(u) for u in live}
 
 
@@ -1483,6 +1496,50 @@ class _ObservationChange(BaseModel):
         return sanitize_llm_output(v) or ""
 
 
+# The same entry with one shape per verdict, for strict schema only (#7125). Strict mode requires
+# every field, so the flat shape made the model write both texts, empty, on every "unrelated" entry
+# — 9 in 10 of them; here a verdict carries only the fields it uses. Not used without strict
+# schema: there the schema goes into the prompt as text, where three shapes cost more input
+# tokens than the optional fields they replace, and the model already leaves those out (a provider
+# that refuses strict schema, like DeepSeek, also falls back to the prompt and pays for the three).
+# No docstrings: a docstring becomes the schema's description.
+class _UnrelatedChange(BaseModel):
+    model_config = ConfigDict(json_schema_extra=_advertise_required("observation_about", "effect"))
+
+    observation_id: str
+    observation_about: str = ""
+    effect: Literal["unrelated"]
+
+    @property
+    def observation_text(self) -> str:
+        return ""
+
+    @property
+    def text(self) -> str:
+        return ""
+
+
+class _RepeatChange(BaseModel):
+    model_config = ConfigDict(json_schema_extra=_advertise_required("observation_about", "effect", "observation_text"))
+
+    observation_id: str
+    observation_about: str = ""
+    effect: Literal["repeats"]
+    observation_text: str = ""
+
+    @property
+    def text(self) -> str:
+        return ""
+
+
+class _RewriteChange(_ObservationChange):
+    model_config = ConfigDict(
+        json_schema_extra=_advertise_required("observation_about", "effect", "observation_text", "text")
+    )
+
+    effect: Literal["changes", "ends"]  # type: ignore[assignment]
+
+
 class _FactDecision(BaseModel):
     """One answer entry: everything one new fact does."""
 
@@ -1524,6 +1581,10 @@ class _FactDecision(BaseModel):
 
 class _FactBatchResponse(BaseModel):
     """The consolidation answer: one entry per new fact, turned into actions by :meth:`to_actions`."""
+
+    # Complete stringified containers can be normalized, but discarding trailing
+    # content would let a partial verdict authorize writes.
+    require_complete_json_containers: ClassVar[bool] = True
 
     facts: list[_FactDecision] = []
     deletes: list[_DeleteAction] = []
@@ -1642,7 +1703,10 @@ class _FactBatchResponse(BaseModel):
                     head = heads.setdefault(oid, base)
                     text = _with_earlier_states(head, notes[oid])
                 elif not change.text.strip():
-                    text = base
+                    # A newer fact's change with no new text (#6957): writing the old text would
+                    # count the fact consolidated with the observation still stale. The caller
+                    # re-asks for it first (``blank_corrections``); this only keeps it unwritten.
+                    continue
                 else:
                     text = change.text
                 if update_proposals is not None:
@@ -1757,6 +1821,9 @@ class _BatchLLMResult:
     #: attempt succeeded, so the run summary can report calls that were retried out
     #: of existence — `failed` alone hides them (#4151).
     failed_attempts: int = 0
+    #: Set when a single fact failed on a provider outage (5xx, timeout, 429 without a reset
+    #: hint, 402): the caller retries the operation later instead of marking the fact failed.
+    outage: Exception | None = None
 
 
 @dataclass
@@ -2135,16 +2202,21 @@ _EARLIER_STATE_START = re.compile(r"\s+(?=\(\d{4}-\d{2}-\d{2} \d{2}:\d{2}: )")
 def _with_earlier_states(text: str, new_notes: list[str]) -> str:
     """``text`` with ``new_notes`` added to the notes it already has: newest first, duplicates and
     all but the newest :data:`_MAX_EARLIER_STATES` dropped. Each note starts with its date, so a
-    plain sort orders them; the dropped facts stay cited by the observation."""
+    plain sort orders them; the dropped facts stay cited by the observation.
+
+    ponytail: notes are dated in the bank's zone (#6978; UTC before), so the string sort is off
+    when notes written before #6978 (UTC) mix with local ones, or across a DST fall-back hour.
+    Parse the dates and compare real times if that ordering ever matters."""
     head, *old = _EARLIER_STATE_START.split(text.strip())
     kept = sorted({*old, *new_notes}, reverse=True)[:_MAX_EARLIER_STATES]
     return " ".join([_end_sentence(head), *kept])
 
 
 def _build_fact_response_model(
-    fact_ids: list[str], remaining_observation_slots: int | None = None
+    fact_ids: list[str], remaining_observation_slots: int | None = None, *, strict_schema: bool = False
 ) -> type[_FactBatchResponse]:
-    """:class:`_FactBatchResponse` with this batch's fact ids and the verdicts pinned to enums.
+    """:class:`_FactBatchResponse` with this batch's fact ids and the verdicts pinned to enums;
+    with ``strict_schema``, one entry shape per verdict (see :class:`_UnrelatedChange`).
 
     ``observation_id`` is left free on purpose: gemma-4 names an observation this same answer
     creates with an id of its own, which :meth:`_FactBatchResponse.to_actions` matches by its
@@ -2154,11 +2226,14 @@ def _build_fact_response_model(
     class _Change(_ObservationChange):
         effect: str = Field(json_schema_extra={"enum": ["unrelated", "repeats", "changes", "ends"]})
 
+    per_verdict = Annotated[_UnrelatedChange | _RepeatChange | _RewriteChange, Field(discriminator="effect")]
+    change_list = list[per_verdict] if strict_schema else list[_Change]  # type: ignore[valid-type]
+
     class _Fact(_FactDecision):
         fact_id: str = Field(json_schema_extra={"enum": list(fact_ids)})
         adds: str = Field(json_schema_extra={"enum": ["yes", "no"]})
         kind: str = Field(json_schema_extra={"enum": ["lasting", "momentary"]})
-        existing: list[_Change]
+        existing: change_list  # type: ignore[valid-type]
         new: list[str] = Field(
             json_schema_extra={"maxItems": remaining_observation_slots}
             if remaining_observation_slots is not None and remaining_observation_slots >= 0
@@ -2287,15 +2362,22 @@ def _prompt_time(v: "datetime | str | None", tz: tzinfo = timezone.utc) -> str |
     return dt.astimezone(tz).isoformat(timespec="minutes").replace("+00:00", "Z")
 
 
-def _latest_time(*values: "datetime | str | None") -> "datetime | None":
-    """When something was last true: the latest of its ``mentioned_at`` and ``occurred_*``.
+def _stated_at(mentioned_at: "datetime | str | None") -> "datetime | None":
+    """When something was said, for the prompt's "stated after" marks: ``mentioned_at``, to the minute.
 
-    ``mentioned_at`` alone is not enough: a message sent on 07-10 in a session that started on
-    07-01 keeps the session's 07-01 as ``mentioned_at`` and its own time only in ``occurred_*``
-    (#2550). ``max`` over every time the row carries covers both.
+    Not ``occurred_*``: that is when the event happens, and for a plan, an appointment or a
+    deadline it lies after the day it was said, so a checkup booked on 11-02 for 12-08 outranked
+    news from 11-13 that moved it (#7343). Minutes, because the prompt shows minutes: retain
+    spaces one call's facts 10 ms apart, and a mark between two lines showing the same time reads
+    as a contradiction.
+
+    This replaced the latest of ``mentioned_at`` and ``occurred_*`` (#5966), which stood in for a
+    message whose session was retained under its start time: its own, later time lived only in
+    ``occurred_*`` (#2550). That is a retain problem, ``mentioned_at`` not being the message's time
+    (#5210), and borrowing the event date for it is what let plans outrank news.
     """
-    times = [t for t in (_as_dt(v) for v in values) if t is not None]
-    return max(times) if times else None
+    t = _as_dt(mentioned_at)
+    return t.replace(second=0, microsecond=0) if t else None
 
 
 def _merge_min(a: "datetime | str | None", b: "datetime | str | None") -> "datetime | None":
@@ -2324,17 +2406,33 @@ def _fair_group_slice(memories: list[StoredMemory], limit: int, quota: int) -> l
     of their oldest fact, and the round fills from the front. Keying is
     ``_consolidation_batch_key``, the same key the dispatcher groups by, so a round that
     holds N keys gives the dispatcher N groups to run in parallel.
+
+    When too few groups are waiting to fill the round under the quota, the rest is topped
+    up from the facts the quota skipped, one per group in turn, so the extra work spreads
+    over every group that has more rather than piling onto one (a group runs its batches
+    serially). A short round would make the caller ask again for only what is left, with a
+    quota shrunk to match — a tail of ever-smaller one-group rounds, each one LLM call at a
+    time (#7164).
     """
     taken: list[StoredMemory] = []
+    skipped: defaultdict[tuple[str, ...], deque[StoredMemory]] = defaultdict(deque)
     seen: defaultdict[tuple[str, ...], int] = defaultdict(int)
     for m in memories:
         key = _consolidation_batch_key({"tags": list(m.tags or []), "observation_scopes": m.observation_scopes})
         if seen[key] >= quota:
+            skipped[key].append(m)
             continue
         seen[key] += 1
         taken.append(m)
         if len(taken) >= limit:
-            break
+            return taken
+    while skipped and len(taken) < limit:
+        for key in list(skipped):
+            taken.append(skipped[key].popleft())
+            if not skipped[key]:
+                del skipped[key]
+            if len(taken) >= limit:
+                break
     return taken
 
 
@@ -2361,9 +2459,10 @@ async def _fetch_unconsolidated_rows(
     round means one LLM call at a time, whatever the parallelism, and a big group's backlog
     starves every other group until it drains (#4823). So read a window of
     ``_FAIR_FETCH_OVERFETCH`` rounds and take at most ``ceil(limit / llm_parallelism)`` facts
-    per group, leaving enough distinct groups in the round to fill the parallel slots. Facts
-    are still consumed oldest-first *within* a group, which is the ordering consolidation
-    actually depends on.
+    per group, leaving enough distinct groups in the round to fill the parallel slots; when
+    the window holds too few groups for that, the round is topped up past the quota rather
+    than returned short (see ``_fair_group_slice``). Facts are still consumed oldest-first
+    *within* a group, which is the ordering consolidation actually depends on.
     """
     store = get_memories()
     scopes: list[list[str] | None] = list(observation_scopes) if observation_scopes else [None]
@@ -2921,6 +3020,7 @@ async def _run_consolidation_job(
                 *,
                 mark_ids: list[Any] | None,
                 tags_override: list[str] | None = None,
+                reaskable_ids: set[str] | None = None,
             ) -> tuple[list[dict[str, Any]], int, bool]:
                 # The lane turn remains owned by this batch until the caller's
                 # finally block advances it, so every retry recalls and prepares
@@ -2941,6 +3041,7 @@ async def _run_consolidation_job(
                             config=config,
                             obs_tags_override=tags_override,
                             mark_consolidated_ids=mark_ids,
+                            reaskable_ids=reaskable_ids,
                             apply_locks=apply_locks,
                             apply_turn=apply_turn,
                             schema_correction_budget=schema_correction_budget,
@@ -3004,6 +3105,7 @@ async def _run_consolidation_job(
                 sub_deleted: int = 0
                 sub_llm_failed = False
                 sub_ids = [m["id"] for m in sub_batch]
+                reaskable = {str(i) for i in sub_ids if reasked.get(str(i), 0) < 2} if len(sub_batch) > 1 else set()
                 sub_results: list[dict[str, Any]] = []
                 try:
                     if obs_tags_list:
@@ -3021,6 +3123,10 @@ async def _run_consolidation_job(
                                     else None
                                 ),
                                 tags_override=obs_tags,
+                                reaskable_ids=reaskable
+                                - {
+                                    str(m["id"]) for m, r in zip(sub_batch, sub_results) if r.get("action") != "skipped"
+                                },
                             )
                             sub_deleted += pass_deleted
                             pending_pass_ids.update(
@@ -3034,34 +3140,29 @@ async def _run_consolidation_job(
                                 # and are retained in the action accounting below.
                                 sub_llm_failed = True
                                 break
-                            # An earlier scope whose action was dropped remains pending even
-                            # when a later scope writes: stamping would permanently skip that scope.
                             if not sub_results:
                                 sub_results = pass_results
                             else:
                                 for i, (existing, new) in enumerate(zip(sub_results, pass_results)):
-                                    if existing.get("action") == "skipped" and new.get("action") != "skipped":
+                                    if existing.get("action") == "skipped":
+                                        # The last scope's skip reason wins, so whether a fact is
+                                        # re-asked is what the stamping (final) pass decided (#7026).
                                         sub_results[i] = new
-                                    elif existing.get("action") != "skipped" and new.get("action") != "skipped":
-                                        existing_created = existing.get(
-                                            "created", 1 if existing.get("action") == "created" else 0
-                                        )
-                                        existing_updated = existing.get(
-                                            "updated", 1 if existing.get("action") == "updated" else 0
-                                        )
-                                        new_created = new.get("created", 1 if new.get("action") == "created" else 0)
-                                        new_updated = new.get("updated", 1 if new.get("action") == "updated" else 0)
-                                        total = existing_created + existing_updated + new_created + new_updated
+                                    elif new.get("action") != "skipped":
+                                        # One fact acted on at several scopes: add up what each scope did.
+                                        counts = {
+                                            kind: existing.get(kind, int(existing.get("action") == kind))
+                                            + new.get(kind, int(new.get("action") == kind))
+                                            for kind in ("created", "updated", "merged")
+                                        }
                                         sub_results[i] = {
                                             "action": "multiple",
-                                            "created": existing_created + new_created,
-                                            "updated": existing_updated + new_updated,
-                                            "merged": 0,
-                                            "total_actions": total,
+                                            **counts,
+                                            "total_actions": sum(counts.values()),
                                         }
                     else:
                         sub_results, sub_deleted, sub_llm_failed = await _process_with_stale_retries(
-                            sub_batch, mark_ids=sub_ids
+                            sub_batch, mark_ids=sub_ids, reaskable_ids=reaskable
                         )
 
                 except (_StaleConsolidationReference, _RoundCorrectionBudgetExhausted) as exc:
@@ -3131,17 +3232,20 @@ async def _run_consolidation_job(
                             pending[0:0] = [uncovered[:midpoint], uncovered[midpoint:]]
                         else:
                             pending.insert(0, uncovered)
-                    # A fact the response never acted on is stamped consolidated all the same, and
-                    # would never be shown to the model again. In a batch that is as likely an
-                    # oversight as a judgement (a small model handles seven of eight facts and
-                    # forgets the eighth), so the facts it left are asked again together, in a
-                    # smaller batch; one that batch forgets too gets a last call of its own.
-                    # Skipped while alone is the model's answer (chatter) and is never re-asked.
+                    # A fact the response never acted on, in a batch, is as likely an oversight as
+                    # a judgement (a small model handles seven of eight facts and forgets the
+                    # eighth), so the facts it left are asked again together, in a smaller batch;
+                    # one that batch forgets too gets a last call of its own. Skipped while alone
+                    # is the model's answer (chatter) and is never re-asked. The batch left these
+                    # facts unstamped (``reaskable``): stamping them with the first response is what
+                    # let a failed or cut-off re-ask leave them "consolidated" with nothing (#7026).
                     ignored = (
                         [
                             m
                             for m, r in zip(sub_batch, sub_results)
-                            if r.get("reason") == "no_durable_knowledge" and reasked.get(str(m["id"]), 0) < 2
+                            if r.get("reason") == "no_durable_knowledge"
+                            and str(m["id"]) in reaskable
+                            and not (obs_tags_list and str(m["id"]) in pending_pass_ids)
                         ]
                         if len(sub_batch) > 1
                         else []
@@ -3620,7 +3724,19 @@ async def _run_consolidation_job(
 # Those tagged models are excluded again since #4857: their refresh still *reads*
 # untagged memories, but staleness counts only writes carrying their tags, so an
 # untagged-only consolidation can never make them stale and asking would be wasted.
-_MM_SCOPE_REACHES_UNTAGGED = "((tags IS NULL OR tags = '{}') OR trigger ? 'tag_groups')"
+#
+# ``tag_groups`` counts only when it holds a list. POST /mental-models and bank
+# templates store ``"tag_groups": null`` (it means "no groups"), and the old
+# ``trigger ? 'tag_groups'`` key check made every such tagged model a candidate
+# after every untagged consolidation (#7156). Oracle keeps that key check: its SQL
+# translator rewrites ``?`` to ``JSON_EXISTS`` but has no form for the type check.
+# There a null still only costs the staleness check, which rejects the model.
+def _mm_scope_reaches_untagged() -> str:
+    if get_config().database_backend == "oracle":
+        tag_groups_set = "trigger ? 'tag_groups'"
+    else:
+        tag_groups_set = "jsonb_typeof(trigger->'tag_groups') = 'array'"
+    return f"((tags IS NULL OR tags = '{{}}') OR {tag_groups_set})"
 
 
 async def _trigger_mental_model_refreshes(
@@ -3635,7 +3751,9 @@ async def _trigger_mental_model_refreshes(
 
     SECURITY: Only triggers refresh for mental models whose refresh scope can contain
     what this consolidation touched, preventing unnecessary refreshes across security
-    boundaries.
+    boundaries. The one exception is a model whose grounding cites a memory that no
+    longer exists, whatever its tags (#6895): a delete during pending consolidation
+    leaves that check to this hook, and the refresh still reads only the model's own scope.
 
     Args:
         memory_engine: MemoryEngine instance
@@ -3666,7 +3784,7 @@ async def _trigger_mental_model_refreshes(
                   AND (trigger->>'refresh_after_consolidation')::boolean = true
                   AND (
                     (tags IS NOT NULL AND tags != '{{}}' AND tags && $2::varchar[])
-                    OR {_MM_SCOPE_REACHES_UNTAGGED}
+                    OR {_mm_scope_reaches_untagged()}
                   )
                 """,
                 bank_id,
@@ -3679,7 +3797,7 @@ async def _trigger_mental_model_refreshes(
                 FROM {fq_table("mental_models")}
                 WHERE bank_id = $1
                   AND (trigger->>'refresh_after_consolidation')::boolean = true
-                  AND {_MM_SCOPE_REACHES_UNTAGGED}
+                  AND {_mm_scope_reaches_untagged()}
                 """,
                 bank_id,
             )
@@ -3688,6 +3806,21 @@ async def _trigger_mental_model_refreshes(
         for candidate in candidates:
             if await memory_engine.compute_mental_model_is_stale(conn, bank_id, candidate):
                 rows.append(candidate)
+
+        # A delete that lands while consolidation is pending leaves its retraction check to
+        # this hook, whatever tags this run consolidated — so the pages the tag prefilter
+        # skipped are asked too, but only whether their grounding cites a memory that is
+        # gone (#6895). SQL only: no refresh, and so no LLM call, for a page that is intact.
+        checked = {c["id"] for c in candidates}
+        for page in await conn.fetch(
+            f"""
+            SELECT id, name FROM {fq_table("mental_models")}
+            WHERE bank_id = $1 AND (trigger->>'refresh_after_consolidation')::boolean = true
+            """,
+            bank_id,
+        ):
+            if page["id"] not in checked and await memory_engine._has_retracted_grounding(conn, bank_id, page["id"]):
+                rows.append(page)
 
     if not rows:
         return 0
@@ -3746,6 +3879,7 @@ async def _process_memory_batch(
     apply_locks: list[asyncio.Lock] | None = None,
     apply_turn: tuple[asyncio.Event, asyncio.Event] | None = None,
     schema_correction_budget: "_SchemaCorrectionBudget | None" = None,
+    reaskable_ids: set[str] | None = None,
 ) -> tuple[list[dict[str, Any]], int, bool]:
     """
     Process a batch of memories in a single LLM call.
@@ -3770,6 +3904,11 @@ async def _process_memory_batch(
             batch's write transaction, so the stamps share the fate of the observations
             derived from the same LLM response (#3876). None on a pass that is not the
             final one for these memories — the caller stamps once, on the last pass.
+        reaskable_ids: Of ``mark_consolidated_ids``, the facts the caller will ask about
+            again if this response leaves them unaddressed (result ``no_durable_knowledge``).
+            Those are not stamped here: the re-ask stamps them with its own writes, or marks
+            them failed. Stamped now, a re-ask that failed or never ran (a deferred job, a
+            worker stop) left them consolidated with no observation (#7026).
     """
     # Map the source memories this batch consumes onto the consolidation trace.
     record_source_memory_ids([str(m["id"]) for m in memories])
@@ -3904,6 +4043,33 @@ async def _process_memory_batch(
         perf.record_timing("llm", time.perf_counter() - t0)
         perf.record_llm_call(llm_result.obs_count, llm_result.prompt_chars)
         perf.record_llm_batch_failures(llm_result.failed_attempts)
+    if llm_result.outage is not None:
+        # The operation is retried later and the fact stays pending (#7025), but only so many
+        # times: a fact the provider errors on every time would otherwise hold its bank's
+        # consolidation back forever. Past the bound it is marked failed like any other (when
+        # triage left it alone in a bigger batch, after the caller has split down to it).
+        fact_id = str(llm_memories[0]["id"])
+        async with acquire_with_retry(pool) as conn:
+            outages = await get_memories().record_consolidation_outage(
+                conn=conn,
+                fq_table=fq_table,
+                bank_id=bank_id,
+                unit_id=fact_id,
+                now=datetime.now(timezone.utc),
+                min_interval=_OUTAGE_COUNT_INTERVAL,
+            )
+        if outages < config.consolidation_max_outage_retries:
+            logger.error(
+                f"[CONSOLIDATION] bank={bank_id} fact {fact_id} failed on a provider outage "
+                f"({outages}/{config.consolidation_max_outage_retries}); retrying the operation later "
+                f"instead of marking it failed. Last error: {llm_result.outage}"
+            )
+            raise llm_result.outage
+        logger.error(
+            f"[CONSOLIDATION] bank={bank_id} fact {fact_id} failed on a provider outage in "
+            f"{outages} runs; marking it failed so the rest of the bank can move on. "
+            f"Last error: {llm_result.outage}"
+        )
     honored_skips = _settle_skips(llm_result)
     # A failed call writes nothing — the caller bisects and re-runs these facts, triage included —
     # so the triage verdicts must not land on their own, unstamped, ahead of that re-run (#6239).
@@ -3927,6 +4093,9 @@ async def _process_memory_batch(
     # verdict adjudicated) with no connection held, and only then written.
     per_memory_created: set[str] = set()
     per_memory_updated: set[str] = set()
+    # Facts whose observation was folded into an existing twin (dedup), counted as merges:
+    # counting them as creates hid every merge from the stats (#7061).
+    per_memory_merged: set[str] = set()
 
     mem_by_id = {str(m["id"]): m for m in memories}
 
@@ -4302,10 +4471,11 @@ async def _process_memory_batch(
     if prepared_deletes or prepared_updates or prepared_creates or stamp_ids:
 
         async def apply_transaction() -> None:
-            nonlocal deleted_count, per_memory_created, per_memory_updated
+            nonlocal deleted_count, per_memory_created, per_memory_updated, per_memory_merged
             deleted_count = 0
             per_memory_created = set()
             per_memory_updated = set()
+            per_memory_merged = set()
 
             # Transaction retries must start from the original prepared targets,
             # not from a survivor selected in a rolled-back attempt.
@@ -4450,6 +4620,7 @@ async def _process_memory_batch(
                                         prepared.update.text,
                                     )
                                     if folded:
+                                        per_memory_merged.update(str(m["id"]) for m in prepared.source_mems)
                                         assert prepared.dedup.best_id is not None
                                         survivor_id = prepared.dedup.best_id
                                         survivor_text = prepared.dedup.merged_text
@@ -4552,7 +4723,7 @@ async def _process_memory_batch(
                                             "[CONSOLIDATION] folded exact duplicate CREATE during serialized apply"
                                         )
                                         for m in prepared_create.source_mems:
-                                            per_memory_created.add(str(m["id"]))
+                                            per_memory_merged.add(str(m["id"]))
                                         continue
                                     # A veto or missed CAS did not attach these sources.
                                     # Fall through to semantic folding or insertion.
@@ -4573,7 +4744,7 @@ async def _process_memory_batch(
                                             config.consolidation_dedup_threshold,
                                         )
                                         for m in prepared_create.source_mems:
-                                            per_memory_created.add(str(m["id"]))
+                                            per_memory_merged.add(str(m["id"]))
                                         continue
 
                                 # A no-loss fallback is a safety exception to the soft
@@ -4618,12 +4789,21 @@ async def _process_memory_batch(
                                 # A filtered response may have an action discarded at preparation
                                 # or write time. Stamp only facts with a durable observation, not
                                 # merely facts whose citation appeared in the LLM response.
-                                durable_ids = per_memory_created | per_memory_updated | honored_skips
+                                durable_ids = (
+                                    per_memory_created | per_memory_updated | per_memory_merged | honored_skips
+                                )
                                 safe_stamp_ids = (
                                     [mid for mid in stamp_ids if str(mid) in durable_ids]
                                     if llm_result.filtered_references
                                     else stamp_ids
                                 )
+                                if reaskable_ids:
+                                    addressed = durable_ids | set(triage.chatter)
+                                    safe_stamp_ids = [
+                                        mid
+                                        for mid in safe_stamp_ids
+                                        if str(mid) not in reaskable_ids or str(mid) in addressed
+                                    ]
                                 if safe_stamp_ids:
                                     await get_memories().mark_consolidated(
                                         conn=conn,
@@ -4650,14 +4830,16 @@ async def _process_memory_batch(
     results: list[dict[str, Any]] = []
     for m in memories:
         mid = str(m["id"])
-        created = mid in per_memory_created
-        updated = mid in per_memory_updated
-        if created and updated:
-            results.append({"action": "multiple", "created": 1, "updated": 1, "merged": 0, "total_actions": 2})
-        elif created:
-            results.append({"action": "created"})
-        elif updated:
-            results.append({"action": "updated"})
+        counts = {
+            "created": int(mid in per_memory_created),
+            "updated": int(mid in per_memory_updated),
+            "merged": int(mid in per_memory_merged),
+        }
+        total = sum(counts.values())
+        if total > 1:
+            results.append({"action": "multiple", **counts, "total_actions": total})
+        elif total == 1:
+            results.append({"action": next(k for k, v in counts.items() if v)})
         elif mid in triage.chatter:
             results.append({"action": "skipped", "reason": "triage_chatter"})
         elif mid in honored_skips:
@@ -5273,7 +5455,7 @@ def _build_observations_for_llm(
 ) -> list[dict[str, Any]]:
     """Serialize MemoryFact observations into dicts for the consolidation LLM prompt.
 
-    An observation last true after every input fact gets ``newer_than_input_facts: true``: the batch
+    An observation stated after every input fact gets ``newer_than_input_facts: true``: the batch
     is then older news for it, and the prompt's TIME section says it keeps its current value. The
     model is told the comparison instead of making it: gemini-3.1-flash-lite read 09:48 as later than
     10:48, or let a fact worded "was updated" win over the times it had just compared (#5938).
@@ -5290,8 +5472,8 @@ def _build_observations_for_llm(
         for key in ("occurred_start", "occurred_end", "mentioned_at"):
             if shown := _prompt_time(getattr(obs, key), tz):
                 obs_data[key] = shown
-        obs_time = _latest_time(obs.occurred_start, obs.occurred_end, obs.mentioned_at)
-        if newest_input_fact and obs_time and obs_time > newest_input_fact:
+        said = _stated_at(obs.mentioned_at)
+        if newest_input_fact and said and said > newest_input_fact:
             obs_data["newer_than_input_facts"] = True
         source_memories = []
         for sid in unique_ids:
@@ -5313,9 +5495,15 @@ def _build_observations_for_llm(
 
 
 # Backoff for the OUTER batch retry ladder (the provider runs its own, independently).
-# Deliberately short: it only has to ride out a blip, and the caller's adaptive
-# bisection is the real recovery path for anything longer-lived.
+# Deliberately short: it only has to ride out a blip. Anything longer-lived is recovered
+# by the caller's adaptive bisection when it is input-shaped, and by retrying the whole
+# operation later when it is a provider outage (#7025).
 _OUTER_RETRY_INITIAL_BACKOFF = 1.0
+# A fact's outage count goes up at most once per this long: the operation retry's backoff cap.
+# Its first retries are seconds apart, and a newer consolidation of a busy bank supersedes a
+# retrying one and starts them over, so counting every run would use the bound up minutes into
+# an outage.
+_OUTAGE_COUNT_INTERVAL = timedelta(seconds=_CONSOLIDATION_RETRY_BACKOFF_MAX_SECONDS)
 _OUTER_RETRY_MAX_BACKOFF = 8.0
 _CONTEXT_LIMIT_MARKERS = (
     "context_length_exceeded",
@@ -5325,6 +5513,14 @@ _CONTEXT_LIMIT_MARKERS = (
     "too many tokens",
     "input token limit",
 )
+
+
+class _IncompleteAnswerError(ValueError):
+    """A change that would leave a newer fact without replacement text (#6957)."""
+
+    def __init__(self, corrections: list[str]):
+        super().__init__("changes or ends verdict lacks replacement observation text")
+        self.corrections = corrections
 
 
 class _BatchFailureClass(StrEnum):
@@ -5369,6 +5565,8 @@ def _classify_batch_failure(exc: Exception) -> _BatchFailureClass:
        schema-invalid reply has also already had its one re-ask with the errors
        (``_schema_correction_feedback``) where eligible, which does vary the input;
        failing that too, it lands here.
+       So does an answer still leaving a newer fact's change without its text after that
+       re-ask (``_IncompleteAnswerError``, #6957).
 
     ``FAIL_FAST`` is not "give up": the batch is still reported failed, so the
     caller's adaptive bisection halves it and tries again. That path *does* vary
@@ -5388,7 +5586,14 @@ def _classify_batch_failure(exc: Exception) -> _BatchFailureClass:
         return _BatchFailureClass.PROPAGATE
     if any(marker in str(exc).casefold() for marker in _CONTEXT_LIMIT_MARKERS):
         return _BatchFailureClass.FAIL_FAST
-    if isinstance(exc, json.JSONDecodeError | ValidationError | OutputTooLongError | _InvalidConsolidationReferences):
+    if isinstance(
+        exc,
+        json.JSONDecodeError
+        | ValidationError
+        | OutputTooLongError
+        | _InvalidConsolidationReferences
+        | _IncompleteAnswerError,
+    ):
         return _BatchFailureClass.FAIL_FAST
     # Providers that surface an empty/unusable body flag their own retryability.
     if getattr(exc, "retryable", None) is False:
@@ -5519,6 +5724,7 @@ def _schema_correction_feedback(exc: ValidationError, response_model: type[BaseM
             (kind == "model_type" and (len(loc) == 2 or (nested and len(loc) == 4)))
             or (kind == "missing" and len(loc) == 3 and loc[2] in fields[loc[0]])
             or (kind == "missing" and nested and len(loc) == 5 and loc[4] in nested_fields)
+            or (kind in {"union_tag_not_found", "model_attributes_type"} and nested and len(loc) == 4)
         ):
             return None
         # Bound both count and index rendering without copying arbitrary locations.
@@ -5846,14 +6052,13 @@ async def _consolidate_batch_with_llm(
     if config is None:
         raise ValueError("config is required for _consolidate_batch_with_llm")
     tz = bank_timezone(config)
-    obs_time = {str(o.id): _latest_time(o.occurred_start, o.occurred_end, o.mentioned_at) for o in union_observations}
-    fact_time = {
-        str(m["id"]): _latest_time(m.get("occurred_start"), m.get("occurred_end"), m.get("mentioned_at"))
-        for m in memories
-    }
+    # Full precision: the 10 ms retain puts between one call's facts keep them in their order.
+    fact_time = {str(m["id"]): _as_dt(m.get("mentioned_at")) for m in memories}
     # Oldest first, so a later fact reads as the change it is (prompt TIME section).
     ordered = sorted(memories, key=lambda m: fact_time[str(m["id"])] or datetime.min.replace(tzinfo=timezone.utc))
-    newest_fact = max((t for t in fact_time.values() if t), default=None)
+    obs_said = {str(o.id): _stated_at(o.mentioned_at) for o in union_observations}
+    fact_said = {str(m["id"]): _stated_at(m.get("mentioned_at")) for m in memories}
+    newest_fact = max((t for t in fact_said.values() if t), default=None)
     # The prompt names facts F1.. and observations O1..: the answer quotes an id in every entry,
     # and a uuid is ~20 tokens against 2. Mapped back right after the call.
     alias = {str(m["id"]): f"F{i}" for i, m in enumerate(ordered, 1)}
@@ -5863,11 +6068,33 @@ async def _consolidate_batch_with_llm(
     def _short(real: str) -> str:
         return alias.get(real, real)
 
+    def stated_after(fid: str, oid: str) -> bool:
+        return bool((ft := fact_said.get(fid)) and (ot := obs_said.get(oid)) and ot > ft)
+
+    def newer_than_every_fact(oid: str) -> bool:
+        return bool(newest_fact and (ot := obs_said.get(oid)) and ot > newest_fact)
+
+    def blank_corrections(answer: _FactBatchResponse) -> list[str]:
+        """A fact not older than an observation it changes or ends, with no new ``text`` (#6957).
+
+        Empty ``text`` is right only for an older fact: the code writes it in as the earlier
+        state. For any other the observation would keep its old, now wrong, text and the fact
+        would still count as consolidated. Read on the answer's short ids, before they map back.
+        """
+        return [
+            f"- fact {alias.get(fid, '(unknown)')}, observation {alias.get(oid, '(unknown)')}: effect is {c.effect!r} "
+            "but text is empty; write the observation's full new text"
+            for f in answer.facts
+            if f.kind != "momentary"
+            for c in f.existing
+            if c.effect in ("changes", "ends")
+            and not c.text.strip()
+            and (oid := real_id.get(c.observation_id.strip(), c.observation_id)) in obs_said
+            and not stated_after((fid := real_id.get(f.fact_id.strip(), f.fact_id)), oid)
+        ]
+
     if union_observations:
-        newest_input_fact = _latest_time(
-            *(m.get(key) for m in memories for key in ("occurred_start", "occurred_end", "mentioned_at"))
-        )
-        obs_list = _build_observations_for_llm(union_observations, union_source_facts, newest_input_fact, tz)
+        obs_list = _build_observations_for_llm(union_observations, union_source_facts, newest_fact, tz)
         for o in obs_list:
             o["id"] = _short(str(o["id"]))
         # One observation per line, no indentation: the pool is nearly all of a batch's
@@ -5890,9 +6117,8 @@ async def _consolidate_batch_with_llm(
         # owner, and left "owned by team Atlas" standing; it does not search, it scans.
         if ids := (closest or {}).get(str(m["id"])):
             # The time comparison per pair, done here: gemma-4 compares dates badly.
-            ft = fact_time[str(m["id"])]
             ids = [
-                f"{_short(oid)} (stated after this fact)" if ft and (t := obs_time.get(oid)) and t > ft else _short(oid)
+                f"{_short(oid)} (stated after this fact)" if stated_after(str(m["id"]), oid) else _short(oid)
                 for oid in ids
             ]
             text += f"\n  closest existing observations: {', '.join(ids)}"
@@ -5980,16 +6206,13 @@ async def _consolidate_batch_with_llm(
         return answer.with_real_ids(real_id).to_actions(
             {str(o.id): o.text for o in union_observations},
             {
-                str(m["id"]): f"{t:%Y-%m-%d %H:%M}: {fact_sentence(m)}"
+                str(m["id"]): f"{t.astimezone(tz):%Y-%m-%d %H:%M}: {fact_sentence(m)}"
                 if (t := fact_time[str(m["id"])])
                 else fact_sentence(m)
                 for m in ordered
             },
-            lambda fid, oid: bool((ft := fact_time.get(fid)) and (ot := obs_time.get(oid)) and ot > ft),
-            lambda fid, oid: (
-                oid in (closest or {}).get(fid, ())
-                or bool(newest_fact and (ot := obs_time.get(oid)) and ot > newest_fact)
-            ),
+            stated_after,
+            lambda fid, oid: oid in (closest or {}).get(fid, ()) or newer_than_every_fact(oid),
             update_proposals=[],
             per_fact_observation_ids=per_fact_observation_ids,
         )
@@ -5998,6 +6221,7 @@ async def _consolidate_batch_with_llm(
     response_model = _build_fact_response_model(
         [_short(str(m["id"])) for m in ordered],
         remaining_observation_slots,
+        strict_schema=bool(config.llm_strict_schema_consolidation),
     )
 
     correction_budget = schema_correction_budget if schema_correction_budget is not None else _SchemaCorrectionBudget()
@@ -6068,15 +6292,22 @@ async def _consolidate_batch_with_llm(
             try:
                 first = (await llm_config.call(**call_kwargs)).content
                 answer = first if isinstance(first, _FactBatchResponse) else response_model.model_validate(first)
-            except ValidationError as schema_exc:
-                feedback = _schema_correction_feedback(schema_exc, response_model)
+                if missing_text := blank_corrections(answer):
+                    raise _IncompleteAnswerError(missing_text)
+            except (ValidationError, _IncompleteAnswerError) as correction_exc:
+                if isinstance(correction_exc, ValidationError):
+                    feedback = _schema_correction_feedback(correction_exc, response_model)
+                else:
+                    feedback = "\n\nCorrect the answer by writing the full replacement observation text:\n" + "\n".join(
+                        correction_exc.corrections
+                    )
                 if feedback is None or correction_used:
                     raise
                 correction_used = True
                 correction_budget.record("initial_failures")
                 failed_attempts += 1
                 get_metrics_collector().record_consolidation_batch_failure(
-                    failure_class="fail_fast", error_type="ValidationError"
+                    failure_class="fail_fast", error_type=type(correction_exc).__name__
                 )
                 # Include the provider-injected schema as well as our full-schema
                 # feedback. Conservative over-counting is preferable to sending an
@@ -6113,6 +6344,8 @@ async def _consolidate_batch_with_llm(
                             if isinstance(corrected, _FactBatchResponse)
                             else response_model.model_validate(corrected)
                         )
+                        if missing_text := blank_corrections(answer):
+                            raise _IncompleteAnswerError(missing_text)
                     finally:
                         correction_started = correction.started
                         attempts_made += int(correction_started)
@@ -6312,6 +6545,22 @@ async def _consolidate_batch_with_llm(
                     min(_OUTER_RETRY_INITIAL_BACKOFF * (2 ** (transport_failures - 1)), _OUTER_RETRY_MAX_BACKOFF)
                 )
 
+    if (
+        len(memories) == 1
+        and last_exc is not None
+        and (is_transient_remote_error(last_exc) or status_code_of(last_exc) == 402)
+    ):
+        # One fact still failing on an outage is not, on its own, that fact's fault: stamping
+        # it `consolidation_failed_at` dead-lettered whole backlogs during a provider outage
+        # (#7025). The caller counts it against the fact and retries the operation later.
+        # Bigger batches still bisect first, since a timeout can be size-shaped.
+        return _BatchLLMResult(
+            obs_count=len(union_observations),
+            prompt_chars=len(system_prompt) + len(user_content),
+            failed=True,
+            failed_attempts=failed_attempts,
+            outage=last_exc,
+        )
     logger.error(
         f"[CONSOLIDATION] LLM batch call failed after {attempts_made}/{max_requests} request(s) for "
         f"{batch_label}, skipping batch (the caller will bisect it). Last error: {last_exc}"

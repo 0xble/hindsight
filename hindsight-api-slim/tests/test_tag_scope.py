@@ -9,6 +9,7 @@ showing him the shared rule.
 
 import ast
 import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -158,6 +159,9 @@ async def test_memory_reads_are_confined(memory, scoped_bank):
     rule = next(i for i in everything["items"] if "Fridays" in i["text"] and i["fact_type"] == "world")
     assert await memory.get_memory_unit(scoped_bank, private["id"], request_context=dan) is None
     assert await memory.get_memory_unit(scoped_bank, rule["id"], request_context=dan) is not None
+    # The by-id batch read hides the private fact the same way: missing, not refused.
+    found = await memory.get_memory_units(scoped_bank, [private["id"], rule["id"]], request_context=dan)
+    assert list(found.items) == [rule["id"]] and found.missing == [private["id"]]
     assert await memory.get_observation_history(scoped_bank, private["id"], request_context=dan) is None
 
     recalled = await memory.recall_async(
@@ -181,6 +185,10 @@ async def test_document_text_follows_the_document(memory, scoped_bank):
     dan = RequestContext(api_key="dan")
     docs = await memory.list_documents(scoped_bank, request_context=dan)
     assert [d["id"] for d in docs["items"]] == ["dan-notes"]
+    # The caller's own filter is AND-ed with the forced scope, never widening it (#6654).
+    asked_for_kate = [TagGroupLeaf(tags=["user:kate"], match="any_strict")]
+    kate_docs = await memory.list_documents(scoped_bank, tag_groups=asked_for_kate, request_context=dan)
+    assert kate_docs["items"] == [] and kate_docs["total"] == 0
     assert await memory.get_document("kate-sync", scoped_bank, request_context=dan) is None
     assert await memory.list_document_chunks(scoped_bank, "kate-sync", request_context=dan) is None
     assert await memory.get_document_history(scoped_bank, "kate-sync", request_context=dan) is None
@@ -541,6 +549,14 @@ async def test_every_other_surface_respects_both_scopes(memory, scoped_bank):
     timeseries = await memory.get_memories_timeseries(scoped_bank, period="7d", request_context=dan)
     admin_series = await memory.get_memories_timeseries(scoped_bank, period="7d", request_context=admin)
     assert str(timeseries) != str(admin_series), "Kate's private memories must not be counted for Dan"
+    now = datetime.now(timezone.utc)
+    window = {"start": now - timedelta(days=300), "end": now + timedelta(days=1)}
+    summary = await memory.get_stats_summary(scoped_bank, **window, request_context=dan)
+    admin_summary = await memory.get_stats_summary(scoped_bank, **window, request_context=admin)
+    assert summary.hours != admin_summary.hours, "Kate's private memories must not be counted for Dan"
+    # Documents go through their own scoped query: Dan sees his notes, not Kate's sync.
+    assert (summary.aggregates.documents, admin_summary.aggregates.documents) == (1, 2)
+    assert "interviewing" not in str(summary)
 
     # Documents: a document Dan can read but not write; new tags must be writable too.
     with pytest.raises(OperationValidationError) as e:
@@ -930,3 +946,92 @@ def test_every_validated_bank_operation_takes_a_stance_on_scoped_callers():
         if not any(isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name == name for fn in engine.body)
     ]
     assert stale == [], f"_UNSCOPED_BY_DESIGN names methods that no longer exist: {stale}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.memory_backend_incompatible
+async def test_nested_source_scope(memory, scoped_bank, request_context, monkeypatch):
+    import json
+    from dataclasses import asdict
+
+    from hindsight_api.engine import memory_engine
+    from hindsight_api.engine.observation_tree import iter_files
+
+    pool = await memory._get_pool()
+    rows = await pool.fetch("SELECT id,text FROM memory_units WHERE bank_id=$1 AND fact_type='world'", scoped_bank)
+    private, rule, obs = [
+        next(r["id"] for r in rows if term in r["text"]) for term in ("interviewing", "Fridays", "latency")
+    ]
+    other = f"other-{uuid.uuid4().hex[:8]}"
+    try:
+        await memory.retain_batch_async(
+            bank_id=other,
+            contents=[{"content": "Dave lives in Rome.", "tags": ["user:dan"]}],
+            request_context=request_context,
+        )
+        foreign = await pool.fetchval("SELECT id FROM memory_units WHERE bank_id=$1 AND fact_type='world'", other)
+        assert foreign is not None
+        await pool.execute("DELETE FROM unit_entities WHERE unit_id=$1", obs)
+        for owner, unit_id, name in (
+            (scoped_bank, private, "Hidden entity"),
+            (scoped_bank, rule, "Shared entity"),
+            (other, foreign, "Foreign entity"),
+        ):
+            entity_id = await pool.fetchval(
+                "INSERT INTO entities (bank_id, canonical_name) VALUES ($1, $2) RETURNING id", owner, name
+            )
+            await pool.execute("INSERT INTO unit_entities (unit_id, entity_id) VALUES ($1, $2)", unit_id, entity_id)
+        await pool.execute(
+            "UPDATE memory_units SET fact_type='observation', source_memory_ids=$1 WHERE id=$2",
+            [private, rule, foreign],
+            obs,
+        )
+        dan = RequestContext(api_key="dan")
+        single = await memory.get_memory_unit(scoped_bank, str(obs), request_context=dan)
+        bulk = await memory.get_memory_units(scoped_bank, [str(obs)], request_context=dan)
+        for unit in (single, bulk.items[str(obs)]):
+            assert unit["source_memory_ids"] == [str(rule)]
+            assert [s["id"] for s in unit["source_memories"]] == [str(rule)]
+            assert "Shared entity" in unit["entities"]
+            assert not {"Hidden entity", "Foreign entity"}.intersection(unit["entities"])
+        recalled = await memory.recall_async(
+            bank_id=scoped_bank,
+            query="latency",
+            fact_type=["observation"],
+            request_context=dan,
+            include_source_facts=True,
+            include_entities=True,
+            max_source_facts_tokens=4096,
+        )
+        fact = next(r for r in recalled.results if str(r.id) == str(obs))
+        assert fact.source_fact_ids == [str(rule)]
+        # Other visible observations in scoped_bank contribute their own sources.
+        assert recalled.source_facts and str(rule) in recalled.source_facts
+        assert all(tags_satisfy_groups(source.tags, DAN_SCOPE) for source in recalled.source_facts.values())
+        payload = recalled.model_dump_json()
+        for excluded in (str(private), str(foreign), "interviewing", "Hidden entity", "Foreign entity"):
+            assert excluded not in payload
+
+        await pool.execute(
+            "INSERT INTO memory_units (bank_id, text, fact_type, source_memory_ids, tags, embedding) "
+            "SELECT bank_id, text || i::text, fact_type, source_memory_ids, tags, embedding "
+            "FROM memory_units CROSS JOIN generate_series(1,7) i WHERE id=$1",
+            obs,
+        )
+        build_tree = memory_engine._build_observation_tree_from_units
+
+        def check_tree_features(units, entity_map, *args):
+            names = {entity["canonical_name"] for entity in entity_map[str(obs)]}
+            assert "Shared entity" in names
+            assert not {"Hidden entity", "Foreign entity"}.intersection(names)
+            return build_tree(units, entity_map, *args)
+
+        monkeypatch.setattr(memory_engine, "_build_observation_tree_from_units", check_tree_features)
+        tree = await memory.get_observation_tree(scoped_bank, request_context=dan)
+        assert tree.observation_count >= 8
+        assert any(f.kind == "topic" for f in iter_files(tree))
+        serialized = json.dumps(asdict(tree), default=str)
+        assert "Shared entity" in serialized
+        assert "Hidden entity" not in serialized and "Foreign entity" not in serialized
+    finally:
+        await memory.delete_bank(other, request_context=request_context)

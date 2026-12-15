@@ -383,7 +383,7 @@ async def test_process_batch_unchanged_currency_merge_has_one_request(shape: str
             request_context=object(),
             config=kwargs["config"],
         )
-    assert result == ([{"action": "created"}], 0, False)
+    assert result == ([{"action": "merged"}], 0, False)
     llm.call.assert_awaited_once()
     conn.fetchval.assert_awaited_once()
     assert conn.fetchval.await_args.args[4] == text
@@ -472,8 +472,8 @@ def test_dedup_decision_legacy_raw_text_defaults_to_keep(caplog) -> None:
 def test_dedup_prompt_contract_requests_json_not_key_value() -> None:
     prompt = _DEDUP_PROMPT.format(new="The agent checked health at 14:07.", existing="Health was checked.")
 
-    assert '{"action": "merge", "text": "...", "reason": "..."}' in prompt
-    assert '{"action": "keep", "text": "", "reason": "..."}' in prompt
+    assert '{"action": "merge", "reason": "...", "text": "..."}' in prompt
+    assert '{"action": "keep", "reason": "...", "text": ""}' in prompt
     assert '"text" to an empty string' in prompt
     assert "Do NOT use key=value" in prompt
     assert 'respond action="merge"' not in prompt
@@ -634,6 +634,21 @@ async def test_dedup_update_excludes_self() -> None:
     llm.call.assert_not_called()
     conn.fetchval.assert_not_called()
     conn.execute.assert_not_called()
+
+
+async def test_dedup_probe_skips_keyword_arm() -> None:
+    # Dedup reads only the dense arm; asking for the keyword arm ranks every matching observation
+    # just to discard it (seconds per probe on large banks, #7368). Both create and update probes.
+    kwargs, _, _ = _ctx()
+    with _patch_embed(), _patch_probe([]) as get_store:
+        await _dedup_reconcile_create(**kwargs)
+        create_call = get_store().recall_unified.await_args
+    kwargs, _, _ = _update_ctx()
+    with _patch_probe([]) as get_store:
+        await _dedup_reconcile_update(**kwargs)
+        update_call = get_store().recall_unified.await_args
+    assert create_call.kwargs["enable_text_search"] is False
+    assert update_call.kwargs["enable_text_search"] is False
 
 
 async def test_dedup_update_no_twin_above_threshold() -> None:
@@ -819,7 +834,7 @@ def _batch_engine():
     )
 
 
-async def _run_create_batch(create_action_result: str, deadlock_first: bool = False):
+async def _run_create_batch(create_action_result: str, deadlock_first: bool = False, twin_id: str | None = None):
     from hindsight_api.engine.consolidation import consolidator as C
 
     mem_id = str(uuid.uuid4())
@@ -848,13 +863,18 @@ async def _run_create_batch(create_action_result: str, deadlock_first: bool = Fa
             "_embed_observation_texts",
             new=AsyncMock(side_effect=lambda _engine, texts, _perf: {t: "[0.1, 0.2, 0.3]" for t in texts}),
         ),
-        # No twin above threshold: the adjudicator's no-merge verdict is what makes the
-        # batch fall through to the CREATE.
+        # No twin by default: the adjudicator's no-merge verdict is what makes the batch fall
+        # through to the CREATE. With ``twin_id`` it calls a merge, and the fold succeeds.
         patch.object(
             C,
             "_dedup_adjudicate",
-            new=AsyncMock(return_value=_DedupOutcome(best_id=None, merged_text="", should_merge=False)),
+            new=AsyncMock(
+                return_value=_DedupOutcome(best_id=twin_id, merged_text="twin", should_merge=twin_id is not None)
+            ),
         ),
+        patch.object(C, "_apply_dedup_create_fold", new=AsyncMock(return_value=twin_id)),
+        # The twin joins the write set; locking it reads rows this fake connection does not model.
+        patch.object(get_memories(), "lock_consolidation_write_set", new=AsyncMock()),
         patch.object(
             C, "_apply_create_action", new=AsyncMock(side_effect=create_outcome, return_value=create_action_result)
         ) as create_action,
@@ -867,7 +887,7 @@ async def _run_create_batch(create_action_result: str, deadlock_first: bool = Fa
             bank_id="bank1",
             memories=memories,
             request_context=object(),
-            config=types.SimpleNamespace(llm_language_integrity="off"),
+            config=types.SimpleNamespace(llm_language_integrity="off", consolidation_dedup_threshold=0.97),
         )
     return result, create_action, mem_id
 
@@ -892,6 +912,17 @@ async def test_process_batch_retries_entire_apply_after_deadlock() -> None:
     assert result == ([{"action": "created"}], 0, False)
     assert create_action.await_args is not None
     assert create_action.await_args.kwargs["prepared"].source_memory_ids == [mem_id]
+
+
+# Seeds source liveness through a mocked `conn`, which a store-owned bank never reads: the
+# preflight asks the store, finds nothing, and short-circuits before the behaviour under test.
+@pytest.mark.memory_backend_incompatible
+async def test_process_batch_reports_merged_when_create_folds_into_twin() -> None:
+    # #7061: a CREATE folded into its existing twin wrote no observation. Reported as
+    # "created", it hid every merge from the stats (observations_merged was always 0).
+    result, create_action, _mem_id = await _run_create_batch("created", twin_id=str(uuid.uuid4()))
+    create_action.assert_not_awaited()
+    assert result == ([{"action": "merged"}], 0, False)
 
 
 # Seeds source liveness through a mocked `conn`, which a store-owned bank never reads: the
@@ -1094,6 +1125,22 @@ async def test_same_response_update_survivor_precedes_exact_candidate_snapshot(l
             config=types.SimpleNamespace(llm_language_integrity="off", consolidation_dedup_threshold=0.97),
             apply_turn=(ready, asyncio.Event()) if lane else None,
         )
-    assert actions == [{"action": "updated"}, {"action": "created"}]
+    expected_update = {"action": "multiple", "created": 0, "updated": 1, "merged": 1, "total_actions": 2}
+    assert actions == [expected_update if fold_update else {"action": "updated"}, {"action": "merged"}]
     assert deleted == 0 and not failed
     create_fold.assert_awaited_once()
+
+
+def test_dedup_key_order_survives_ollama_alphabetical_sort() -> None:
+    """Ollama's native path sorts schema properties alphabetically (ollama/ollama#18717).
+
+    The grammar then forces that order. If the prompt shows another order, the model
+    tries to write a key the grammar forbids and keeps generating inside ``text``,
+    stalling consolidation (#6952). Schema order, sorted order and prompt order must agree.
+    """
+    keys = list(_DedupDecision.model_json_schema()["properties"])
+    assert keys == sorted(keys)
+    for shape in ('{{"action": "merge"', '{{"action": "keep"'):
+        line = next(ln for ln in _DEDUP_PROMPT.splitlines() if ln.startswith(shape))
+        positions = [line.index(f'"{k}"') for k in keys]
+        assert positions == sorted(positions), line

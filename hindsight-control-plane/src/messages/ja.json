@@ -150,7 +150,7 @@
       "home": "ホーム",
       "openNavigation": "ナビゲーションを開く"
     },
-    "overviewAndOperations": "このメモリバンクの概要統計とバックグラウンド操作。",
+    "overview": "このメモリバンクの概要統計。",
     "operations": "操作",
     "deleteBankPrompt": "メモリバンク <bankName></bankName> を本当に削除しますか?",
     "deleteBankWarning": "この操作は元に戻せません。すべてのメモリ、エンティティ、ドキュメント、およびバンクプロファイルが完全に削除されます。",
@@ -190,14 +190,6 @@
     "observationTreeDescription": "このバンクが学んだすべてを、閲覧・検索・エクスポートできる Markdown ファイルのフォルダとして表示します。エージェントが一覧表示や grep に使うのと同じファイルです。各トピックファイルにはそのすべての観察が含まれ、各フォルダの index.md が概要を示します。"
   },
   "bankProfile": {
-    "noBankSelected": "バンクが選択されていません",
-    "noBankSelectedDescription": "プロフィールを表示するには、上のドロップダウンからメモリバンクを選択してください。",
-    "loadingProfile": "プロフィールを読み込み中...",
-    "dispositionProfileTitle": "ディスポジションプロフィール",
-    "dispositionProfileDescription": "Reflectを通じて意見を形成する方法を決定するトレイト",
-    "missionTitle": "ミッション",
-    "missionDescription": "エージェントの役割と目的。メンタルモデルとReflectに使用されます。",
-    "noMissionSet": "ミッションが設定されていません。ミッションを設定すると、構造的なメンタルモデルを導き出し、Reflectの応答をパーソナライズできます。",
     "directivesTitle": "ディレクティブ",
     "directivesDescription": "Reflect中に従わなければならない厳格なルール",
     "addDirective": "追加",
@@ -205,18 +197,6 @@
     "deleteDirectiveTitle": "ディレクティブを削除",
     "deleteDirectiveConfirm": "{name}を削除してもよろしいですか？",
     "deleteDirectiveWarning": "この操作は元に戻せません。",
-    "directiveDeletedSuccess": "ディレクティブが削除されました",
-    "directiveDeleteFailed": "ディレクティブの削除に失敗しました",
-    "errorLoadingProfile": "バンクプロフィールの読み込みエラー",
-    "dispositionUpdatedSuccess": "ディスポジションが更新されました",
-    "dispositionSaveFailed": "ディスポジションの保存に失敗しました",
-    "editDispositionTitle": "ディスポジショントレイトを編集",
-    "editDispositionDescription": "推論と視点を形成するトレイト",
-    "missionUpdatedSuccess": "ミッションが更新されました",
-    "missionSaveFailed": "ミッションの保存に失敗しました",
-    "editMissionTitle": "ミッションを編集",
-    "editMissionDescription": "観察、Reflect、メンタルモデルの作成方法に影響します",
-    "missionPlaceholder": "例：私はエンジニアリングチームのPMです。スプリントの調整とプロジェクトの進捗管理を担当しています...",
     "directiveFormCreateTitle": "ディレクティブを作成",
     "directiveFormEditTitle": "ディレクティブを編集",
     "directiveFormDescription": "ディレクティブはReflect中に従わなければならない厳格なルールです。",
@@ -227,28 +207,6 @@
     "directiveTagsLabel": "タグ",
     "directiveTagsOptional": "（任意）",
     "directiveTagsPlaceholder": "例：project-x、team-alpha（カンマ区切り）",
-    "directiveCreatedSuccess": "ディレクティブが作成されました",
-    "directiveCreateFailed": "ディレクティブの作成に失敗しました",
-    "directiveUpdatedSuccess": "ディレクティブが更新されました",
-    "directiveUpdateFailed": "ディレクティブの更新に失敗しました",
-    "directiveDetailRuleLabel": "ルール",
-    "directiveDetailTagsLabel": "タグ",
-    "directiveDetailIdLabel": "ID",
-    "directiveDetailBadge": "ディレクティブ",
-    "skepticismLabel": "懐疑性",
-    "skepticismDescription": "意見を形成する際の懐疑的度合いと信頼度合い",
-    "skepticismLow": "信頼的",
-    "skepticismHigh": "懐疑的",
-    "literalismLabel": "文字通り度",
-    "literalismDescription": "意見を形成する際に情報をどれだけ文字通りに解釈するか",
-    "literalismLow": "柔軟",
-    "literalismHigh": "文字通り",
-    "empathyLabel": "共感性",
-    "empathyDescription": "意見を形成する際に感情的な文脈をどれだけ考慮するか",
-    "empathyLow": "客観的",
-    "empathyHigh": "共感的",
-    "saveChanges": "変更を保存",
-    "saving": "保存中...",
     "cancel": "キャンセル",
     "delete": "削除",
     "edit": "編集",
@@ -779,7 +737,9 @@
       "type": "タイプ",
       "created": "作成日時",
       "updated": "更新日時",
-      "completed": "完了日時",
+      "started": "開始",
+      "ended": "終了",
+      "duration": "所要時間",
       "progress": "進捗",
       "lastHeartbeat": "最終更新"
     },
@@ -796,7 +756,8 @@
     },
     "progressEstimateNote": "合計は統合の開始時点での推定値で、実行中に新しいメモリーが追加されると増えることがあります（正常な動作です）。",
     "viewDocument": "ドキュメントを表示",
-    "retryAllDone": "{total} 件中 {done} 件を再試行しました"
+    "retryAllDone": "{total} 件中 {done} 件を再試行しました",
+    "modelCalls": "モデル呼び出し"
   },
   "dataView": {
     "loadingMemories": "メモリを読み込み中...",
@@ -843,7 +804,8 @@
     "noMemoriesMatchFilter": "フィルターに一致するメモリがありません",
     "noMemoriesFound": "メモリが見つかりません",
     "noTimelineData": "タイムラインデータなし",
-    "noTimelineDataDescription": "発生日時が設定されたメモリがありません。",
+    "noTimelineDataDescription": "「{basis}」の日時が設定されたメモリがありません。",
+    "timelineDateBasis": "日付の基準",
     "memoriesWithoutDatesInTable": "テーブルビューに日付のないメモリが{count}件あります。",
     "timelineMemoriesCount": "{count}件のメモリ",
     "timelineWithoutDates": "・日付のないメモリ{count}件",
@@ -953,7 +915,6 @@
     "labelEventDate": "イベント日",
     "memoryCompositionTitle": "メモリ構成",
     "retainTracesTitle": "保持トレース",
-    "retainTracesSummary": "{calls, plural, other {# 回の呼び出し}} · {tokens} トークン",
     "loadingChunks": "チャンクを読み込み中...",
     "noChunksFound": "このドキュメントのチャンクは見つかりませんでした",
     "clickChunksTabToLoad": "チャンクタブをクリックしてチャンクを読み込みます",
@@ -1183,7 +1144,11 @@
     "nextRefreshPaused": "更新失敗により一時停止中",
     "nextRefreshRetrying": "再試行中、次は{time}",
     "nextRefreshRunning": "更新中",
-    "hidePages": "ページを非表示"
+    "hidePages": "ページを非表示",
+    "nextRefreshQueued": "待機中、{time}に開始",
+    "nextRefreshQueuedSoon": "待機中、まもなく開始",
+    "nextRefreshRetryingSoon": "まもなく再試行",
+    "nextRefreshRetryingNow": "再試行中"
   },
   "cronPreview": {
     "invalid": "無効な cron 式",
@@ -1571,6 +1536,8 @@
   "llmRequestsView": {
     "metricCalls": "呼び出し数",
     "metricTokens": "トークン",
+    "metricTime": "時間",
+    "metricFailures": "失敗",
     "tokensInput": "入力",
     "tokensOutput": "出力",
     "tokensThoughts": "推論",
@@ -1641,6 +1608,9 @@
     "memoriesSource": "ソースメモリ ({count}):",
     "summaryCalls": "呼び出し",
     "summaryTokens": "トークン",
+    "summaryTime": "呼び出し時間",
+    "summaryFailures": "失敗した呼び出し",
+    "timeNote": "各呼び出しの所要時間の合計です。呼び出しは並行して実行されるため、経過時間より長くなることがあります。",
     "periodLabel": "期間",
     "showLabel": "表示",
     "linesLabel": "線",
@@ -1648,7 +1618,9 @@
     "splitModel": "モデル別",
     "splitOperation": "操作別",
     "splitTokenType": "トークン種別",
-    "runningTotal": "累計"
+    "runningTotal": "累計",
+    "runSummary": "{calls, plural, other {# 回の呼び出し}} · {tokens} トークン · {duration}",
+    "backgroundOperation": "バックグラウンド操作"
   },
   "observationHistory": {
     "unchanged": "変更なし",
@@ -2244,7 +2216,8 @@
       },
       "stats": {
         "fetch": "統計の取得に失敗しました",
-        "memoriesTimeseries": "メモリ時系列の取得に失敗しました"
+        "memoriesTimeseries": "メモリ時系列の取得に失敗しました",
+        "summary": "統計の概要を取得できませんでした"
       },
       "version": {
         "fetch": "バージョンの取得に失敗しました"
@@ -2404,7 +2377,11 @@
     "paused": "一時停止",
     "pausedTitle": "前回の更新が失敗したため、このモデルは自動更新されません。更新すると再開します",
     "retrying": "再試行中",
-    "retryingTitle": "前回の試行は失敗し、次の試行が待機中です。これも失敗した場合にのみ自動更新が停止します"
+    "retryingTitle": "前回の試行は失敗し、次の試行が待機中です。これも失敗した場合にのみ自動更新が停止します",
+    "queued": "待機中",
+    "queuedTitle": "更新は待機中で、「次回の更新」に表示された時刻に実行されます。失敗はしていません",
+    "refreshing": "更新中",
+    "refreshingTitle": "現在更新を実行中です"
   },
   "documentHistory": {
     "explainer": "各変更がこのドキュメントのファクトと観察に与えた影響です。観察はバージョン管理されず再構築されます。変更で削除された観察は、ここにあるIDだけが痕跡です。バンクのオペレーションから再構築するため、同期の保持や自動統合オフ時の変更は表示されません。行を展開するとIDが表示され、IDにカーソルを合わせると他の行で探せます。",
@@ -2814,6 +2791,79 @@
     "observations": "観察",
     "filesMode": "ファイル",
     "constellationMode": "コンステレーション",
-    "sourcesLegend": "ソース"
+    "sourcesLegend": "ソース",
+    "refresh": "更新"
+  },
+  "wrapped": {
+    "brand": "Hindsight Wrapped",
+    "bannerTitle": "記憶でふり返る {period}",
+    "dialogLabel": "Hindsight Wrapped",
+    "close": "閉じる",
+    "previous": "前へ",
+    "next": "次へ",
+    "loading": "{period} を巻き戻し中…",
+    "error": "この期間を読み込めませんでした。",
+    "emptyTitle": "{period} の記憶はありません",
+    "emptyBody": "バンクに記憶がたまったら、また来てください。",
+    "introKicker": "Hindsight Wrapped",
+    "introBody": "あなたのバンクが覚えていたこと。",
+    "memoriesLead": "あなたのバンクが作った",
+    "memoriesTitle": "件の記憶",
+    "memoriesBody": "{documents} 件のドキュメントから、{facts} 件の事実と {observations} 件の観察。",
+    "memoriesBodyNoDocuments": "{facts} 件の事実と {observations} 件の観察。",
+    "rhythmTitle": "あなたのリズム",
+    "activeDays": "アクティブな日",
+    "longestStreak": "日連続",
+    "busiestDay": "いちばん忙しかった日：{day}（{count, number} 件の記憶）",
+    "namesTitle": "よく出てきた名前",
+    "personaLead": "記憶があふれていたとき、あなたは",
+    "persona": {
+      "nightOwl": {
+        "title": "夜型",
+        "body": "記憶の多くは {hour}:00 ごろに。いいアイデアは夜にやってくる。"
+      },
+      "earlyBird": {
+        "title": "朝型",
+        "body": "記憶の多くは {hour}:00 ごろ、世界が目覚める前に。"
+      },
+      "nineToFive": {
+        "title": "午前集中型",
+        "body": "記憶の多くは {hour}:00 ごろ。昼前にじっくり集中。"
+      },
+      "afternoon": {
+        "title": "午後の職人",
+        "body": "記憶の多くは {hour}:00 ごろ。昼食後に本領発揮。"
+      },
+      "evening": {
+        "title": "夕方の思索家",
+        "body": "記憶の多くは {hour}:00 ごろ、一日が落ち着くころに。"
+      }
+    },
+    "agentLead": "いちばんのコーディングエージェント",
+    "agentBody": "一緒に作った記憶は{count}件。",
+    "beliefLead": "あなたの記憶が最も確信していること",
+    "beliefBody": "{count} 件の事実に裏付けられています。",
+    "firstLead": "すべての始まり",
+    "documents": "ドキュメント",
+    "agentShort": "トップエージェント",
+    "shareTitle": "投稿用カードの完成",
+    "download": "ダウンロード",
+    "postOnX": "Xに投稿",
+    "postOnLinkedIn": "LinkedInに投稿",
+    "shareMore": "その他…",
+    "postHintCopied": "カードをコピーしました。投稿で {keys} を押して追加してください。",
+    "postHintCopiedTouch": "カードをコピーしました。投稿を長押しして「ペースト」を選んでください。",
+    "postHintDownloaded": "カードをダウンロードしました。投稿に添付してください。",
+    "postHintBlocked": "ブラウザが新しいタブをブロックしました。このページのポップアップを許可して、もう一度お試しください。",
+    "postText": "Hindsightで振り返る私の{year}年：{count, number} 件の記憶",
+    "pill": "Wrapped {year}",
+    "cardTagline": "記憶でふり返る一年",
+    "observations": "観察",
+    "peakAt": "ピーク {hour}:00",
+    "busiestOn": "件の記憶（{date}）",
+    "introBanks": "{count}個のバンクから",
+    "banksLead": "あなたの記憶があった場所",
+    "banksTitle": "個のバンク",
+    "memoriesCount": "{count}件の記憶"
   }
 }

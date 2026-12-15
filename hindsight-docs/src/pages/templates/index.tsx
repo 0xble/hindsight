@@ -8,7 +8,7 @@ import integrationsData from '@site/src/data/integrations.json';
 import styles from './index.module.css';
 
 const SUBMIT_TEMPLATE_URL =
-  'https://github.com/vectorize-io/hindsight/issues/new?template=feature_request.yml&title=Bank+template%3A+';
+  'https://github.com/hindsightai/hindsight/issues/new?template=feature_request.yml&title=Bank+template%3A+';
 
 // Webpack's require.context eagerly bundles every .json file under
 // src/data/templates/, so adding a template only requires creating
@@ -166,7 +166,7 @@ export default function TemplateGallery(): React.ReactElement {
         <h1 className={styles.heroTitle}>Bank Templates Hub</h1>
         <p className={styles.heroSubtitle}>
           Pre-built bank templates to get started fast. Browse, preview, and import into your Hindsight banks.
-          {' '}<a href="/developer/api/bank-templates" className={styles.heroLink}>Learn how templates work &rarr;</a>
+          {' '}<Link to="/developer/api/bank-templates" className={styles.heroLink}>Learn how templates work &rarr;</Link>
         </p>
 
         <div className={styles.hubSearchWrapper}>
