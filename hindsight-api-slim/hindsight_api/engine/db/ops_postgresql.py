@@ -573,6 +573,7 @@ class PostgreSQLOps(DataAccessOps):
             f"""
             INSERT INTO {table} (bank_id, unit_id)
             SELECT $1, v FROM unnest($2::uuid[]) AS t(v)
+            ORDER BY v
             ON CONFLICT (bank_id, unit_id)
                 DO UPDATE SET claimed_at = NULL
             """,
@@ -630,8 +631,20 @@ class PostgreSQLOps(DataAccessOps):
         unit_ids: list[str],
         claimed_at: datetime,
     ) -> None:
+        # The delete's scan can visit rows in heap order even when its input
+        # array is sorted. Lock in enqueue order before deleting so a concurrent
+        # requeue cannot form a cycle. A cleared claim must survive the finish.
         await conn.execute(
-            f"DELETE FROM {table} WHERE bank_id = $1 AND unit_id = ANY($2::uuid[]) AND claimed_at = $3",
+            f"""
+            WITH locked AS MATERIALIZED (
+                SELECT bank_id, unit_id FROM {table}
+                WHERE bank_id = $1 AND unit_id = ANY($2::uuid[]) AND claimed_at = $3
+                ORDER BY unit_id
+                FOR UPDATE
+            )
+            DELETE FROM {table} q USING locked l
+            WHERE q.bank_id = l.bank_id AND q.unit_id = l.unit_id AND q.claimed_at = $3
+            """,
             bank_id,
             sorted(unit_ids),
             claimed_at,

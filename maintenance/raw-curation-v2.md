@@ -128,6 +128,13 @@ Before the repair its two Oracle cases failed while all four PostgreSQL cases
 passed; afterward all six passed. The current focused API run passes 190 tests
 with no skips or expected failures.
 These dialect probes do not claim a live Oracle run.
+On PostgreSQL, graph-queue finish must lock the matching claimed rows in unit
+ID order before deleting them. A sorted input array does not order a DELETE
+heap scan. Preserve the claim timestamp filter so finishing cannot erase a
+concurrent requeue. `tests/test_graph_maintenance_queue_race.py` checks that a
+finish blocked on the lower key has not locked the higher key, even with index
+scans disabled. This supplements upstream's short-claim protocol in
+[PR #6472](https://github.com/hindsightai/hindsight/pull/6472).
 `tests/test_curation_batch.py` retains real PostgreSQL curation-lock exclusion
 and pin/prune coverage. This is a fork-only protocol integration repair, not an
 Oracle curation feature. The independent proposal preceded upstream issue
