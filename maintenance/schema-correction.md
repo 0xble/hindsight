@@ -41,12 +41,14 @@ as action-shape and detail corrections.
   covers schema and detail corrections together. An explicit value cannot
   enable corrections for unlimited or sub-100 rounds.
   Keep model, schema, temperature, completion cap and validation unchanged.
+  Budget the provider schema in the same compact JSON form used in the prompt.
   Reject oversized correction context before sending. Only audited OpenAI-compatible
   and Codex provider attempt boundaries support correction; others fail closed.
 - **Signals:** Preserve cancellation, auth 401/403 and exact quota-reset signals.
   Hidden provider retries must not issue another correction completion. Failures
   retain normal failed-leaf/bisection behavior, with no replay of committed writes.
-- **Regression:** Run `tests/test_consolidation_schema_correction.py` plus existing
+- **Regression:** Run `tests/test_consolidation_schema_correction.py`,
+  `tests/test_prompt_schema_compact.py`, and existing
   consolidation retry, failure-isolation, prompt-budget, lane/scope, language and
   provider quota/auth regressions in an explicitly isolated test database.
   Synthetic provider fixtures prove mechanics, not live provider repair efficacy.

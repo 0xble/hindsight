@@ -6319,7 +6319,7 @@ async def _consolidate_batch_with_llm(
                     else provider_json_schema(response_model)
                 )
                 schema_text = "\n\nYou must respond with valid JSON matching this schema:\n" + json.dumps(
-                    provider_schema, indent=2, ensure_ascii=False
+                    provider_schema, separators=(",", ":"), ensure_ascii=False
                 )
                 correction_tokens = (
                     count_tokens(system_prompt) + count_tokens(correction_content) + count_tokens(schema_text) + 32
