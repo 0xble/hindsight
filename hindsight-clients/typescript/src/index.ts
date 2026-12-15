@@ -1015,6 +1015,10 @@ export class HindsightClient {
       retainChunkBatchSize?: number;
       /** Persist the original document text alongside extracted facts. */
       storeDocumentText?: boolean;
+      /** Delete original uploads after retention. False preserves them. */
+      fileDeleteAfterRetain?: boolean;
+      /** Source-language policy used for generated facts and observations. */
+      llmLanguageIntegrity?: "off" | "observe" | "retry" | "reject";
       /** IANA zone (e.g. "Europe/Rome") a retain time with no UTC offset is read in. */
       defaultTimezone?: string;
       /** Cap on observations retained per scope (-1 for unlimited). */
@@ -1037,8 +1041,16 @@ export class HindsightClient {
       consolidationLlmBatchSize?: number;
       /** Concurrent LLM calls during consolidation. */
       consolidationLlmParallelism?: number;
+      /** Concurrent LLM calls per consolidation lane. */
+      consolidationLaneLlmParallelism?: number;
+      /** Fetch the oldest facts across multiple observation-scope groups. */
+      consolidationFairGroupSelection?: boolean;
       /** Memories consolidated per round. */
       consolidationMaxMemoriesPerRound?: number;
+      /** Max schema/detail-loss correction completions per round. */
+      consolidationRoundCorrectionBudget?: number;
+      /** Pre-call input token budget before adaptive splitting. */
+      consolidationMaxContextTokens?: number;
       /** Max tokens for source facts across all observations in a pass. */
       consolidationSourceFactsMaxTokens?: number;
       /** Max tokens of source facts per observation in the prompt. */
@@ -1150,6 +1162,10 @@ export class HindsightClient {
       updates.retain_chunk_batch_size = options.retainChunkBatchSize;
     if (options.storeDocumentText !== undefined)
       updates.store_document_text = options.storeDocumentText;
+    if (options.fileDeleteAfterRetain !== undefined)
+      updates.file_delete_after_retain = options.fileDeleteAfterRetain;
+    if (options.llmLanguageIntegrity !== undefined)
+      updates.llm_language_integrity = options.llmLanguageIntegrity;
     if (options.defaultTimezone !== undefined) updates.default_timezone = options.defaultTimezone;
     if (options.maxObservationsPerScope !== undefined)
       updates.max_observations_per_scope = options.maxObservationsPerScope;
@@ -1167,8 +1183,16 @@ export class HindsightClient {
       updates.consolidation_llm_batch_size = options.consolidationLlmBatchSize;
     if (options.consolidationLlmParallelism !== undefined)
       updates.consolidation_llm_parallelism = options.consolidationLlmParallelism;
+    if (options.consolidationLaneLlmParallelism !== undefined)
+      updates.consolidation_lane_llm_parallelism = options.consolidationLaneLlmParallelism;
+    if (options.consolidationFairGroupSelection !== undefined)
+      updates.consolidation_fair_group_selection = options.consolidationFairGroupSelection;
     if (options.consolidationMaxMemoriesPerRound !== undefined)
       updates.consolidation_max_memories_per_round = options.consolidationMaxMemoriesPerRound;
+    if (options.consolidationRoundCorrectionBudget !== undefined)
+      updates.consolidation_round_correction_budget = options.consolidationRoundCorrectionBudget;
+    if (options.consolidationMaxContextTokens !== undefined)
+      updates.consolidation_max_context_tokens = options.consolidationMaxContextTokens;
     if (options.consolidationSourceFactsMaxTokens !== undefined)
       updates.consolidation_source_facts_max_tokens = options.consolidationSourceFactsMaxTokens;
     if (options.consolidationSourceFactsMaxTokensPerObservation !== undefined)

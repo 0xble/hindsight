@@ -217,3 +217,42 @@ async def test_concurrent_enqueue_and_claim_never_deadlock(memory: MemoryEngine)
         )
         errors = [r for r in results if isinstance(r, BaseException)]
         assert not errors, f"round {round_no}: concurrent enqueue/claim must not deadlock, got {results!r}"
+
+
+@pytest.mark.asyncio
+async def test_finish_locks_rows_in_unit_order_even_with_a_heap_scan(memory: MemoryEngine):
+    """Finishing must not hold the higher key while waiting for an enqueue on the lower key."""
+    pool = await memory._get_pool()
+    backend = await memory._get_backend()
+    bank_id = f"gmq-finish-order-{uuid.uuid4().hex[:8]}"
+    claimed_at = datetime.now(UTC)
+    async with pool.acquire() as conn:
+        for unit in (K_HIGH, K_LOW):
+            await conn.execute(
+                f"INSERT INTO {TABLE} (bank_id, unit_id, claimed_at) VALUES ($1, $2, $3)", bank_id, unit, claimed_at
+            )
+
+    async with pool.acquire() as writer, pool.acquire() as worker, writer.transaction(), worker.transaction():
+        for setting in ("enable_indexscan", "enable_indexonlyscan", "enable_bitmapscan"):
+            await worker.execute(f"SET LOCAL {setting} = off")
+        await backend.ops.enqueue_graph_maintenance(writer, TABLE, bank_id, [K_LOW])
+        writer_pid = await writer.fetchval("SELECT pg_backend_pid()")
+        worker_pid = await worker.fetchval("SELECT pg_backend_pid()")
+        finish = asyncio.create_task(
+            backend.ops.finish_graph_maintenance_batch(worker, TABLE, bank_id, [str(K_LOW), str(K_HIGH)], claimed_at)
+        )
+        try:
+            async with asyncio.timeout(5):
+                while not await writer.fetchval("SELECT $1 = ANY(pg_blocking_pids($2))", writer_pid, worker_pid):
+                    await asyncio.sleep(0.01)
+            assert (
+                await writer.fetchval(
+                    f"SELECT unit_id FROM {TABLE} WHERE bank_id = $1 AND unit_id = $2 FOR UPDATE NOWAIT",
+                    bank_id,
+                    K_HIGH,
+                )
+                == K_HIGH
+            )
+        finally:
+            finish.cancel()
+            await asyncio.gather(finish, return_exceptions=True)
