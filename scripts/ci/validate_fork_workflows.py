@@ -894,12 +894,12 @@ def mergify_policy_errors(root: Path) -> list[str]:
                     f".mergify.yml: pull_request_rules[{index}] must not queue or merge; use queue_rules"
                 )
 
-    def check_conditions(scope: str, value: Any) -> None:
+    def check_conditions(scope: str, value: Any, expected: set[str]) -> None:
         if not isinstance(value, list) or not all(isinstance(condition, str) for condition in value):
             errors.append(f".mergify.yml: {scope} must be a list of condition strings")
             return
         conditions = set(value)
-        missing: list[str] = sorted(required - conditions)
+        missing: list[str] = sorted(expected - conditions)
         if missing:
             errors.append(f".mergify.yml: {scope} is missing required conditions: {', '.join(missing)}")
 
@@ -914,10 +914,12 @@ def mergify_policy_errors(root: Path) -> list[str]:
             check_conditions(
                 f"queue_rules[{index}].queue_conditions",
                 rule.get("queue_conditions"),
+                required,
             )
             check_conditions(
                 f"queue_rules[{index}].merge_conditions",
                 rule.get("merge_conditions"),
+                required,
             )
 
     protections = config.get("merge_protections_settings")
@@ -927,6 +929,7 @@ def mergify_policy_errors(root: Path) -> list[str]:
         check_conditions(
             "merge_protections_settings.auto_merge_conditions",
             protections.get("auto_merge_conditions"),
+            required | {"number > 177"},
         )
     return errors
 

@@ -140,8 +140,8 @@ intentional fork infrastructure policy, not upstream deployment ownership.
   candidate actions, scripts, manifests, or hooks. `qualification` is the sole
   branch-protection required check. The gate's qualification also queries the
   latest completed `Repository nightly` run on `main` with the read-only Actions
-  token and fails closed when that run is red or either API query cannot be
-  verified. A PR carrying the `nightly-repair` label is the deliberate escape
+  token. A missing or failed run or an unverifiable API response blocks the
+  merge. A PR carrying the `nightly-repair` label is the deliberate escape
   hatch so a nightly repair can merge; only users with write access can apply
   that label. This is an accepted residual of the qualification-only protection
   boundary. Labels are read live from the API, so after labelling, rerun the
