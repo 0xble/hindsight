@@ -55,8 +55,11 @@ intentional fork infrastructure policy, not upstream deployment ownership.
   default-branch validator can approve it; no push trigger or path filter is added.
   Mergify's `.mergify.yml` queue is source-controlled merge policy for this
   public fork. Its admission, merge, and auto-merge condition sets all require
-  `base = main`, `-draft`, both `qualification` and trusted `policy`,
-  `author = 0xble`, and `head-repo-full-name = 0xble/hindsight`. The latter two
+  `base = main`, `-draft`, no `hold` or `do-not-merge` label (including
+  slash-prefixed sublabels), both `qualification` and trusted `policy`,
+  `author = 0xble`, and `head-repo-full-name = 0xble/hindsight`. Automatic
+  admission applies only to PRs numbered above 177. Earlier PRs require an
+  explicit queue request. The author and source repository
   conditions restrict automatic queueing and fast-forwarding to the owner's
   branches; outside contributors still need explicit human review and a
   separately authorized merge path. `check-success = policy` is a bare
@@ -137,8 +140,8 @@ intentional fork infrastructure policy, not upstream deployment ownership.
   candidate actions, scripts, manifests, or hooks. `qualification` is the sole
   branch-protection required check. The gate's qualification also queries the
   latest completed `Repository nightly` run on `main` with the read-only Actions
-  token and fails closed when that run is red or either API query cannot be
-  verified. A PR carrying the `nightly-repair` label is the deliberate escape
+  token. A missing or failed run or an unverifiable API response blocks the
+  merge. A PR carrying the `nightly-repair` label is the deliberate escape
   hatch so a nightly repair can merge; only users with write access can apply
   that label. This is an accepted residual of the qualification-only protection
   boundary. Labels are read live from the API, so after labelling, rerun the

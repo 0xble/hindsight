@@ -112,7 +112,8 @@ jobs:
           fi
           IFS=$'\t' read -r nightly_conclusion nightly_url <"$nightly_fields"
           if [ "$nightly_conclusion" = NO_RUN ]; then
-            echo 'nightly guard inactive: no completed main nightly run found'
+            echo 'nightly guard found no completed main nightly run' >&2
+            exit 1
           elif [ "$nightly_conclusion" = success ]; then
             echo "latest completed main nightly is green: $nightly_url"
           elif [ "$nightly_conclusion" = failure ] || [ "$nightly_conclusion" = cancelled ] || [ "$nightly_conclusion" = timed_out ] || [ "$nightly_conclusion" = action_required ] || [ "$nightly_conclusion" = stale ]; then

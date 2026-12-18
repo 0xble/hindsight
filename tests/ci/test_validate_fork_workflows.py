@@ -376,7 +376,8 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
             self.assertNotEqual(run("failure", labels='[{"name": "bug"}]').returncode, 0)
         with self.subTest(case="no completed nightly"):
             completed = self.run_qualification(command, nightly='{"workflow_runs": []}')
-            self.assertEqual(completed.returncode, 0, completed.stderr)
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("no completed main nightly", completed.stderr)
         for fragment in ("/pulls/", "nightly.yml/runs"):
             with self.subTest(case=f"API outage on {fragment}"):
                 self.assertNotEqual(run("success", fail=fragment).returncode, 0)
@@ -395,10 +396,29 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn("gate not qualified", completed.stderr)
 
+    def test_only_new_owner_prs_can_auto_queue_after_both_checks(self) -> None:
+        config = yaml.safe_load((SCRIPT.parents[2] / ".mergify.yml").read_text(encoding="utf-8"))
+        rule, = config["queue_rules"]
+        self.assertEqual(rule["merge_method"], "fast-forward")
+        required = {
+            "base = main",
+            "-draft",
+            "-label ~= (?i)^(hold|do-not-merge)(/|$)",
+            "check-success = qualification",
+            "check-success = policy",
+            "author = 0xble",
+            "head-repo-full-name = 0xble/hindsight",
+        }
+        self.assertEqual(set(rule["queue_conditions"]), required)
+        self.assertEqual(set(rule["merge_conditions"]), required)
+        automatic = config["merge_protections_settings"]["auto_merge_conditions"]
+        self.assertEqual(set(automatic), required | {"number > 177"})
+
     def test_mergify_conditions_are_pinned_for_queue_merge_and_auto_merge(self) -> None:
         root = self.make_root()
         required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
         admission = required.copy()
+        automatic = [*admission, "number > 177"]
         config = {
             "queue_rules": [
                 {
@@ -407,7 +427,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
                     "merge_conditions": required,
                 }
             ],
-            "merge_protections_settings": {"auto_merge_conditions": admission},
+            "merge_protections_settings": {"auto_merge_conditions": automatic},
         }
         path = root / ".mergify.yml"
         path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
@@ -416,7 +436,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
         for scope, conditions in (
             ("queue_rules[0].queue_conditions", admission),
             ("queue_rules[0].merge_conditions", required),
-            ("merge_protections_settings.auto_merge_conditions", admission),
+            ("merge_protections_settings.auto_merge_conditions", automatic),
         ):
             for condition in conditions:
                 with self.subTest(scope=scope, condition=condition):
@@ -440,7 +460,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
         admission = required.copy()
         pinned = {
             "queue_rules": [{"name": "default", "queue_conditions": admission, "merge_conditions": required}],
-            "merge_protections_settings": {"auto_merge_conditions": admission},
+            "merge_protections_settings": {"auto_merge_conditions": [*admission, "number > 177"]},
         }
         open_config = yaml.safe_dump(
             {
