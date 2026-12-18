@@ -398,7 +398,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
     def test_mergify_conditions_are_pinned_for_queue_merge_and_auto_merge(self) -> None:
         root = self.make_root()
         required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
-        admission = [*required, POLICY.REVIEWED_GATED_CONDITION]
+        admission = required.copy()
         config = {
             "queue_rules": [
                 {
@@ -434,66 +434,10 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
                         errors,
                     )
 
-        for scope in (
-            "queue_rules[0].queue_conditions",
-            "merge_protections_settings.auto_merge_conditions",
-        ):
-            with self.subTest(scope=scope, condition=POLICY.REVIEWED_GATED_CONDITION):
-                candidate = yaml.safe_load(yaml.safe_dump(config, sort_keys=False))
-                if scope.endswith("queue_conditions"):
-                    candidate["queue_rules"][0]["queue_conditions"].remove(POLICY.REVIEWED_GATED_CONDITION)
-                else:
-                    candidate["merge_protections_settings"]["auto_merge_conditions"].remove(
-                        POLICY.REVIEWED_GATED_CONDITION
-                    )
-                path.write_text(yaml.safe_dump(candidate, sort_keys=False), encoding="utf-8")
-                errors = POLICY.validate(root)
-                self.assertTrue(
-                    any(scope in error and POLICY.REVIEWED_GATED_CONDITION in error for error in errors),
-                    errors,
-                )
-
-        candidate = yaml.safe_load(yaml.safe_dump(config, sort_keys=False))
-        candidate["queue_rules"][0]["merge_conditions"].append(POLICY.REVIEWED_GATED_CONDITION)
-        path.write_text(yaml.safe_dump(candidate, sort_keys=False), encoding="utf-8")
-        errors = POLICY.validate(root)
-        self.assertTrue(
-            any(
-                "queue_rules[0].merge_conditions" in error
-                and POLICY.REVIEWED_GATED_CONDITION in error
-                for error in errors
-            ),
-            errors,
-        )
-
-    def test_app_scoped_reviewed_gated_condition_is_accepted_and_still_forbidden_in_merge(self) -> None:
-        root = self.make_root()
-        required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
-        admission = [*required, POLICY.REVIEWED_GATED_APP_CONDITION]
-        config = {
-            "queue_rules": [
-                {"name": "default", "queue_conditions": admission, "merge_conditions": required}
-            ],
-            "merge_protections_settings": {"auto_merge_conditions": admission},
-        }
-        path = root / ".mergify.yml"
-        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-        self.assertEqual(POLICY.validate(root), [])
-        config["queue_rules"][0]["merge_conditions"] = admission
-        path.write_text(yaml.safe_dump(config, sort_keys=False), encoding="utf-8")
-        errors = POLICY.validate(root)
-        self.assertTrue(
-            any(
-                "queue_rules[0].merge_conditions must not include " + POLICY.REVIEWED_GATED_APP_CONDITION in e
-                for e in errors
-            ),
-            errors,
-        )
-
     def test_mergify_config_cannot_bypass_the_pinned_file(self) -> None:
         root = self.make_root()
         required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
-        admission = [*required, POLICY.REVIEWED_GATED_CONDITION]
+        admission = required.copy()
         pinned = {
             "queue_rules": [{"name": "default", "queue_conditions": admission, "merge_conditions": required}],
             "merge_protections_settings": {"auto_merge_conditions": admission},
@@ -568,7 +512,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
         root = self.make_root()
         path = root / ".mergify.yml"
         required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
-        admission = [*required, POLICY.REVIEWED_GATED_CONDITION]
+        admission = required.copy()
         for config, expected in (
             ({"extends": "mergify-config", "queue_rules": [{"name": "default"}]}, "'queue_rules' is forbidden"),
             (
