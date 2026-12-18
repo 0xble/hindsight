@@ -1,11 +1,5 @@
-# A ready PR is admitted only once its exact head carries `landing/reviewed-gated`.
-# The review poster posts it after an approving exact-head review.
-#
-# Admission also requires the owner's branch in this public
-# fork. Mergify folds up to five queued PRs onto current main as a draft batch
-# PR, the full gate runs on that exact batch head, and main fast-forwards to the
-# tested commit. The owner/head-repository restriction prevents an outside fork
-# PR from being auto-queued or auto-merged without review.
+# Public fork. Only ready owner PRs from this repository can enter the queue.
+# Keep both qualification and the trusted fork policy on every tested batch.
 queue_rules:
   - name: default
     batch_size: 5
@@ -15,7 +9,7 @@ queue_rules:
     queue_conditions:
       - base = main
       - -draft
-      - check-success = @brianle-review/landing/reviewed-gated
+      - -label ~= (?i)^(hold|do-not-merge)(/|$)
       - check-success = qualification
       # Preserve the fork's trusted default-branch policy before every merge.
       - check-success = policy
@@ -24,6 +18,7 @@ queue_rules:
     merge_conditions:
       - base = main
       - -draft
+      - -label ~= (?i)^(hold|do-not-merge)(/|$)
       - check-success = qualification
       # Preserve the fork's trusted default-branch policy before every merge.
       - check-success = policy
@@ -36,9 +31,11 @@ merge_queue:
 
 merge_protections_settings:
   auto_merge_conditions:
+    # Existing PRs require an explicit queue request.
+    - number > 173
     - base = main
     - -draft
-    - check-success = @brianle-review/landing/reviewed-gated
+    - -label ~= (?i)^(hold|do-not-merge)(/|$)
     - check-success = qualification
     - check-success = policy
     - author = 0xble

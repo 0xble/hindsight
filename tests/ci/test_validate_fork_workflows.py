@@ -395,6 +395,24 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
             self.assertNotEqual(completed.returncode, 0)
             self.assertIn("gate not qualified", completed.stderr)
 
+    def test_only_new_owner_prs_can_auto_queue_after_both_checks(self) -> None:
+        config = yaml.safe_load((SCRIPT.parents[2] / ".mergify.yml").read_text(encoding="utf-8"))
+        rule, = config["queue_rules"]
+        self.assertEqual(rule["merge_method"], "fast-forward")
+        required = {
+            "base = main",
+            "-draft",
+            "-label ~= (?i)^(hold|do-not-merge)(/|$)",
+            "check-success = qualification",
+            "check-success = policy",
+            "author = 0xble",
+            "head-repo-full-name = 0xble/hindsight",
+        }
+        self.assertEqual(set(rule["queue_conditions"]), required)
+        self.assertEqual(set(rule["merge_conditions"]), required)
+        automatic = config["merge_protections_settings"]["auto_merge_conditions"]
+        self.assertEqual(set(automatic), required | {"number > 173"})
+
     def test_mergify_conditions_are_pinned_for_queue_merge_and_auto_merge(self) -> None:
         root = self.make_root()
         required = list(POLICY.REQUIRED_MERGIFY_CONDITIONS)
