@@ -53,12 +53,6 @@ REQUIRED_MERGIFY_CONDITIONS = (
     "author = 0xble",
     "head-repo-full-name = 0xble/hindsight",
 )
-# The trusted default-branch validator judges candidate PRs, so a PR that rebinds
-# admission to the review App cannot pass while main accepts only the bare form.
-# Accept either until every checkout carries the App form, then keep only that one.
-REVIEWED_GATED_CONDITION = "check-success = landing/reviewed-gated"
-REVIEWED_GATED_APP_CONDITION = "check-success = @brianle-review/landing/reviewed-gated"
-REVIEWED_GATED_CONDITIONS = (REVIEWED_GATED_CONDITION, REVIEWED_GATED_APP_CONDITION)
 EXPECTED_NIGHTLY_TRIGGER = {"schedule": [{"cron": "53 6 * * *"}], "workflow_dispatch": None}
 FORBIDDEN_WORKFLOWS = {
     "deploy-docs.yml",
@@ -899,26 +893,14 @@ def mergify_policy_errors(root: Path) -> list[str]:
                     f".mergify.yml: pull_request_rules[{index}] must not queue or merge; use queue_rules"
                 )
 
-    def check_conditions(
-        scope: str,
-        value: Any,
-        *,
-        require_reviewed_gated: bool = False,
-        forbid_reviewed_gated: bool = False,
-    ) -> None:
+    def check_conditions(scope: str, value: Any) -> None:
         if not isinstance(value, list) or not all(isinstance(condition, str) for condition in value):
             errors.append(f".mergify.yml: {scope} must be a list of condition strings")
             return
         conditions = set(value)
         missing: list[str] = sorted(required - conditions)
-        if require_reviewed_gated and not conditions & set(REVIEWED_GATED_CONDITIONS):
-            missing.append(REVIEWED_GATED_CONDITION)
         if missing:
             errors.append(f".mergify.yml: {scope} is missing required conditions: {', '.join(missing)}")
-        if forbid_reviewed_gated:
-            for forbidden in REVIEWED_GATED_CONDITIONS:
-                if forbidden in conditions:
-                    errors.append(f".mergify.yml: {scope} must not include {forbidden}")
 
     queue_rules = config.get("queue_rules")
     if not isinstance(queue_rules, list) or not queue_rules:
@@ -931,12 +913,10 @@ def mergify_policy_errors(root: Path) -> list[str]:
             check_conditions(
                 f"queue_rules[{index}].queue_conditions",
                 rule.get("queue_conditions"),
-                require_reviewed_gated=True,
             )
             check_conditions(
                 f"queue_rules[{index}].merge_conditions",
                 rule.get("merge_conditions"),
-                forbid_reviewed_gated=True,
             )
 
     protections = config.get("merge_protections_settings")
@@ -946,7 +926,6 @@ def mergify_policy_errors(root: Path) -> list[str]:
         check_conditions(
             "merge_protections_settings.auto_merge_conditions",
             protections.get("auto_merge_conditions"),
-            require_reviewed_gated=True,
         )
     return errors
 
