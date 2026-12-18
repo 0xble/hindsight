@@ -32,7 +32,7 @@ merge_queue:
 merge_protections_settings:
   auto_merge_conditions:
     # Existing PRs require an explicit queue request.
-    - number > 173
+    - number > 177
     - base = main
     - -draft
     - -label ~= (?i)^(hold|do-not-merge)(/|$)

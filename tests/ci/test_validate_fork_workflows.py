@@ -411,7 +411,7 @@ class ForkWorkflowPolicyTests(unittest.TestCase):
         self.assertEqual(set(rule["queue_conditions"]), required)
         self.assertEqual(set(rule["merge_conditions"]), required)
         automatic = config["merge_protections_settings"]["auto_merge_conditions"]
-        self.assertEqual(set(automatic), required | {"number > 173"})
+        self.assertEqual(set(automatic), required | {"number > 177"})
 
     def test_mergify_conditions_are_pinned_for_queue_merge_and_auto_merge(self) -> None:
         root = self.make_root()

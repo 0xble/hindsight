@@ -48,6 +48,7 @@ QUEUE_GATE_TRIGGER = {
 REQUIRED_MERGIFY_CONDITIONS = (
     "base = main",
     "-draft",
+    "-label ~= (?i)^(hold|do-not-merge)(/|$)",
     "check-success = qualification",
     "check-success = policy",
     "author = 0xble",

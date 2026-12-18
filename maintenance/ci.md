@@ -55,8 +55,11 @@ intentional fork infrastructure policy, not upstream deployment ownership.
   default-branch validator can approve it; no push trigger or path filter is added.
   Mergify's `.mergify.yml` queue is source-controlled merge policy for this
   public fork. Its admission, merge, and auto-merge condition sets all require
-  `base = main`, `-draft`, both `qualification` and trusted `policy`,
-  `author = 0xble`, and `head-repo-full-name = 0xble/hindsight`. The latter two
+  `base = main`, `-draft`, no `hold` or `do-not-merge` label (including
+  slash-prefixed sublabels), both `qualification` and trusted `policy`,
+  `author = 0xble`, and `head-repo-full-name = 0xble/hindsight`. Automatic
+  admission applies only to PRs numbered above 177. Earlier PRs require an
+  explicit queue request. The author and source repository
   conditions restrict automatic queueing and fast-forwarding to the owner's
   branches; outside contributors still need explicit human review and a
   separately authorized merge path. `check-success = policy` is a bare
