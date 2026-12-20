@@ -92,7 +92,7 @@ describe("automatic memory injection excludes synthetic hook prompts", () => {
           client,
           cacheFile,
         });
-        expect(out).toEqual({ pages: [] });
+        expect(out).toEqual({ pages: [], turns: 0 });
         expect(existsSync(cacheFile)).toBe(false);
       }
       expect(client.reflect).not.toHaveBeenCalled();
@@ -114,7 +114,8 @@ describe("automatic memory injection excludes synthetic hook prompts", () => {
     const cfg = resolveConfig({});
     const args = { harness: "claude-code", cfg, client, cacheFile };
     const out = await buildHookOutput({ ...args, prompt: notification });
-    expect(out).toEqual({ pages: [{ id: "p1", title: "Decisions" }] });
+    // The cached count, not turn 1: a plugin host must not re-send its preamble (#7039).
+    expect(out).toEqual({ pages: [{ id: "p1", title: "Decisions" }], turns: 3 });
     expect(readFileSync(cacheFile, "utf8")).toBe(previous);
     expect(client.listPages).not.toHaveBeenCalled();
 

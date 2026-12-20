@@ -281,7 +281,8 @@ export async function buildHookOutput(args: {
   // Hook transport is not a user goal. Keep the first real prompt eligible for memory, including
   // its retry budget and any SessionStart deferral; a synthetic turn must not advance the cache.
   // This also covers persistent-plugin callers, which reach this function without runHook.
-  if (!prompt) return { pages: cached.pages?.list ?? [] };
+  // Report the cached turn count unchanged, so a plugin host never treats this as turn 1 (#7039).
+  if (!prompt) return { pages: cached.pages?.list ?? [], turns: cached.turns ?? 0 };
   const turns = (cached.turns ?? 0) + 1;
   const preambleOnFirstTurn =
     args.preambleOnFirstTurn === true ||
