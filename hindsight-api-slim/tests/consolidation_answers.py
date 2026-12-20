@@ -63,7 +63,7 @@ def fact_answer(
     # CREATE and is ignored when that fact also creates its own observation.
     # Never quietly turn a malformed-reference regression into a valid reply.
     converted = answer.model_copy(deep=True).to_actions(
-        {u.observation_id: u.text for u in updates or []}, {}, lambda *_: False, lambda *_: False
+        {u.observation_id: u.text for u in updates or []}, {}, lambda *_: False
     )
     expected_creates = [(c.text, c.source_fact_ids) for c in creates or []]
     actual_creates = [(c.text, c.source_fact_ids) for c in converted.creates]

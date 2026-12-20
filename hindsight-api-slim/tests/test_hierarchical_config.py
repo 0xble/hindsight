@@ -114,6 +114,7 @@ async def test_hierarchical_fields_categorization():
 
     # Verify configurable fields include behavioral settings (safe to modify)
     assert "retain_extraction_mode" in configurable
+    assert "retain_chunking" in configurable
     assert "retain_mission" in configurable
     assert "retain_custom_instructions" in configurable
     assert "retain_chunk_size" in configurable
@@ -174,7 +175,7 @@ async def test_hierarchical_fields_categorization():
     # llm_language_integrity, and consolidation_round_correction_budget.
     assert "llm_language_integrity" in configurable
     assert "llm_output_language" in static
-    assert len(configurable) == 70
+    assert len(configurable) == 75
 
     # Verify credential fields (NEVER exposed)
     assert "llm_api_key" in credentials
@@ -472,7 +473,7 @@ async def test_retain_strategy_chunk_size_must_remain_below_max_completion_token
             {
                 "retain_strategies": {
                     "bad": {
-                        "retain_chunk_size": 64000,
+                        "retain_chunk_size": 400000,
                     },
                 },
             },
@@ -949,3 +950,17 @@ async def test_original_file_policy_rejects_non_booleans(value):
     resolver = ConfigResolver(backend=FakeBankConfigBackend())
     with pytest.raises(ValueError, match="file_delete_after_retain must be a boolean"):
         await resolver.update_bank_config(f"original-file-type-{uuid.uuid4().hex}", {"file_delete_after_retain": value})
+
+
+@pytest.mark.asyncio
+async def test_retain_chunking_accepts_only_its_modes():
+    """A typo would otherwise be stored and silently run as fixed chunking."""
+    resolver = ConfigResolver(backend=FakeBankConfigBackend())
+
+    await resolver.update_bank_config("test-retain-chunking-mode-bank", {"retain_chunking": "scan"})
+    with pytest.raises(ValueError, match="Invalid retain_chunking 'scann'"):
+        await resolver.update_bank_config("test-retain-chunking-mode-bank", {"retain_chunking": "scann"})
+    with pytest.raises(ValueError, match="Invalid retain strategy 'sessions'.*Invalid retain_chunking 'Scan'"):
+        await resolver.update_bank_config(
+            "test-retain-chunking-mode-bank", {"retain_strategies": {"sessions": {"retain_chunking": "Scan"}}}
+        )

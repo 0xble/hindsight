@@ -12,6 +12,8 @@ import asyncio
 import time
 from collections.abc import Awaitable
 
+import anthropic
+import openai
 import pytest
 from aiohttp import web
 from openai import APITimeoutError
@@ -25,6 +27,10 @@ from hindsight_api.engine.providers.openai_responses_llm import OpenAIResponsesL
 from tests.aiohttp_stub import stub_server
 
 TIMEOUT = 0.5
+# The connect phase is capped at the same TIMEOUT, so on a busy runner the connect
+# to the local stub can time out first (#7578). That is still a call that did not
+# hang, which is all this test is about.
+BOUNDED = (TimeoutError, openai.APITimeoutError, anthropic.APITimeoutError)
 MESSAGES = [{"role": "user", "content": "hi"}]
 TOOLS = [{"type": "function", "function": {"name": "noop", "parameters": {"type": "object", "properties": {}}}}]
 

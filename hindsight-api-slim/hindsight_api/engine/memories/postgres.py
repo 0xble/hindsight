@@ -46,11 +46,14 @@ from .base import (
     AttachmentRef,
     BankContentCounts,
     DeletedDocument,
+    DeletedDocuments,
     DeletePredicate,
     DocumentBase,
     DocumentChunkState,
     DocumentCursor,
+    DocumentSelector,
     DocumentSourceUnits,
+    DocumentsSourceUnits,
     DocumentTags,
     EntityPrunePassResult,
     EntityResolverHandle,
@@ -531,6 +534,9 @@ class PostgresMemories(MemoriesExtension):
             conn=conn, fq_table=fq_store_table, bank_id=bank_id, scopes=scopes
         )
 
+    async def open_writes_floor(self, *, conn) -> datetime | None:
+        return await reads.open_writes_floor(conn=conn)
+
     async def newest_memory_updated_at(
         self,
         *,
@@ -747,6 +753,13 @@ class PostgresMemories(MemoriesExtension):
     async def invalidate_memory(self, *, conn, fq_table, bank_id: str, unit_id: str, reason: str | None) -> bool:
         return await writes.invalidate_memory(
             conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_id=unit_id, reason=reason
+        )
+
+    async def invalidate_memories(
+        self, *, conn, fq_table, bank_id: str, unit_ids: list[str], reason: str | None
+    ) -> list[str]:
+        return await writes.invalidate_memories(
+            conn=conn, fq_table=fq_store_table, bank_id=bank_id, unit_ids=unit_ids, reason=reason
         )
 
     async def set_invalidation_reason(self, *, conn, fq_table, bank_id: str, unit_id: str, reason: str | None) -> None:
@@ -1096,6 +1109,35 @@ class PostgresMemories(MemoriesExtension):
             conn=conn, ops=ops, fq_table=fq_store_table, bank_id=bank_id, document_id=document_id, unit_ids=unit_ids
         )
 
+    async def select_document_ids(self, *, conn, fq_table, bank_id: str, selector: DocumentSelector) -> list[str]:
+        return await documents.select_document_ids(
+            conn=conn, fq_table=fq_store_table, bank_id=bank_id, selector=selector
+        )
+
+    async def lock_document_rows(self, *, conn, fq_table, bank_id: str, document_ids: list[str]) -> None:
+        await documents.lock_document_rows(
+            conn=conn, fq_table=fq_store_table, bank_id=bank_id, document_ids=document_ids
+        )
+
+    async def documents_source_units(
+        self, *, conn, fq_table, bank_id: str, document_ids: list[str]
+    ) -> DocumentsSourceUnits:
+        return await documents.documents_source_units(
+            conn=conn, fq_table=fq_store_table, bank_id=bank_id, document_ids=document_ids
+        )
+
+    async def delete_documents_rows(
+        self, *, conn, ops, fq_table, bank_id: str, document_ids: list[str], unit_ids: list[str]
+    ) -> DeletedDocuments:
+        return await documents.delete_documents_rows(
+            conn=conn,
+            ops=ops,
+            fq_table=fq_store_table,
+            bank_id=bank_id,
+            document_ids=document_ids,
+            unit_ids=unit_ids,
+        )
+
     async def current_document_tags(
         self, *, conn, fq_table, bank_id: str, document_id: str, for_update: bool = False
     ) -> DocumentTags:
@@ -1332,10 +1374,22 @@ class PostgresMemories(MemoriesExtension):
         )
 
     async def recovery_chunk_hashes(
-        self, *, backend, fq_table, bank_id: str, document_id: str, content_hash: str
+        self,
+        *,
+        backend,
+        fq_table,
+        bank_id: str,
+        document_id: str,
+        content_hash: str,
+        chunk_indices: list[int] | None = None,
     ) -> set[str]:
         return await pg_retain.recovery_chunk_hashes(
-            pool=backend, fq_table=fq_store_table, bank_id=bank_id, document_id=document_id, content_hash=content_hash
+            pool=backend,
+            fq_table=fq_store_table,
+            bank_id=bank_id,
+            document_id=document_id,
+            content_hash=content_hash,
+            chunk_indices=chunk_indices,
         )
 
     async def lock_document_for_write(self, *, conn, ops, fq_table, bank_id: str, document_id: str) -> str | None:
@@ -1778,11 +1832,6 @@ class PostgresMemories(MemoriesExtension):
         chunk_ids: list[str],
     ) -> dict[str, Any]:
         return await pg_expand.expand_chunks(conn=conn, fq_table=fq_store_table, chunk_ids=chunk_ids)
-
-    async def expand_documents(self, *, conn, fq_table, bank_id: str, document_ids: list[str]) -> dict[str, Any]:
-        return await pg_expand.expand_documents(
-            conn=conn, fq_table=fq_store_table, bank_id=bank_id, document_ids=document_ids
-        )
 
     # ------------------------------------------------------------------ transfer, gauges and vector indexes
 

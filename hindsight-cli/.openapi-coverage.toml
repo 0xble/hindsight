@@ -71,12 +71,14 @@ get_curation_batch = "Guarded curation controller endpoint; use the API or SDK"
 revert_curation_batch = "Guarded curation controller endpoint; use the API or SDK"
 private_recall_memories = "Request-local private-read contract for API and SDK consumers; CLI recall stays public"
 private_reflect = "Request-local private-read contract for API and SDK consumers; CLI reflect stays public"
+invalidate_memories = "Bulk curation endpoint; exposed via the API and SDKs, not the CLI, like update_memory"
 
 # UI-only endpoints powering the control-plane LLM Requests (per-bank tracing) tab.
 # The trace waterfall, token charts, and metadata viewers don't map to a useful
 # CLI command.
 list_llm_requests = "UI-only endpoint for the control plane LLM Requests tab"
 llm_request_stats = "UI-only endpoint for the control plane LLM Requests stats chart"
+get_llm_request = "UI-only endpoint for the control plane LLM Requests trace detail (full input/output)"
 
 # Document transfer (export/import) is an admin/ops operation used from the API
 # and the control plane, not the end-user Rust CLI.
@@ -230,3 +232,14 @@ primary = "Creating an alias never changes which id the bank is displayed under;
 
 [fields.set_bank_alias_primary]
 primary = "Exposed inverted as `--clear` on `bank alias primary`: the command's whole purpose is to promote, so the flag only has to express the opposite."
+
+[fields.append_session]
+messages = "Read from a JSON file (`session append --messages-file`) or built from --role / --text."
+session = "Flattened into --document / --thoughts / --drop-saved-turns / --index-tool-output on `session append`; tags, context, strategy, observation_scopes, metadata and document_id are what a client sets up, not something a person types."
+state = "The working-tree state a coding-agent plugin sends with each edit; not something a person types."
+
+[fields.update_session]
+document = "--document on `session update` (SessionFlags in commands/session.rs, flattened into main.rs)."
+thoughts = "--thoughts on `session update` (SessionFlags)."
+drop_saved_turns = "--drop-saved-turns on `session update` (SessionFlags)."
+index_tool_output = "--index-tool-output on `session update` (SessionFlags)."

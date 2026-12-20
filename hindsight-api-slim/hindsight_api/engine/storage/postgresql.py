@@ -8,7 +8,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel
 
-from ..db_utils import acquire_with_retry
+from ..db_utils import acquire_with_retry, escape_like
 from ..schema import fq_table_explicit as fq_table
 from .base import FileStorage
 
@@ -332,7 +332,7 @@ class PostgreSQLFileStorage(FileStorage):
     async def delete_prefix_in_transaction(self, conn, prefix: str, *, legacy_keys=()) -> int:
         """Sweep an owned namespace without acquiring or committing another connection."""
         # Escape LIKE's wildcards: keys carry percent-encoded segments.
-        pattern = prefix.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        pattern = escape_like(prefix) + "%"
         result = await conn.execute(
             f"DELETE FROM {fq_table('file_storage', self._schema)} WHERE storage_key LIKE $1 ESCAPE '!'",
             pattern,

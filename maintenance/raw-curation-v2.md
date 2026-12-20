@@ -193,8 +193,8 @@ Run `tests/test_curation_batch.py`, migration-shape, admin backup/restore and
 bank-transfer schema coverage. Run system story
 `tests/test_18_raw_curation_batches.py` through the published Python client,
 real API/worker and deterministic provider transports. The test database can be
-selected with `HINDSIGHT_SYSTEM_TEST_PG_INSTANCE` and
-`HINDSIGHT_SYSTEM_TEST_PG_PORT`.
+selected with `HINDSIGHT_SYSTEM_TEST_PG_INSTANCE` (the per-checkout pg0 instance
+name) or `HINDSIGHT_SYSTEST_DATABASE_URL`.
 
 Regenerate OpenAPI and Python, TypeScript, Go and Rust clients after public
 contract changes. Preserve their regex/UUID runtime dependencies and explicit

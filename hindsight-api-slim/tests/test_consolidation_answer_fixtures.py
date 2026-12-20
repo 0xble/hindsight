@@ -7,7 +7,7 @@ from tests.consolidation_answers import fact_answer, post_conversion_answer, wir
 
 
 def actions(answer):
-    return answer.to_actions({}, {}, lambda *_: False, lambda *_: False)
+    return answer.to_actions({}, {}, lambda *_: False)
 
 
 def test_fact_answer_round_trips_shared_create():

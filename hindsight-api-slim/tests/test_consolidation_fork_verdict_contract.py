@@ -74,7 +74,7 @@ def test_invalid_update_survives_conversion_until_reference_filter():
     answer = model.model_validate(
         {"facts": [verdict(adds="no", existing=[{"observation_id": "UNKNOWN", "effect": "changes", "text": "x"}])]}
     )
-    actions = answer.to_actions({}, {"F1": "source"}, lambda *_: False, lambda *_: False)
+    actions = answer.to_actions({}, {"F1": "source"}, lambda *_: False)
     assert len(actions.updates) == 1
     filtered = c._filter_unpersistable_references(actions, memories=[{"id": "F1"}], union_observations=[])
     assert filtered.must_reject
@@ -116,7 +116,6 @@ def test_all_update_proposals_reach_guard_before_dedup():
     actions = answer.to_actions(
         {"O1": "original"},
         {"F1": "first", "F2": "second"},
-        lambda *_: False,
         lambda *_: False,
         update_proposals=proposals,
     )

@@ -1298,8 +1298,15 @@ class PostgreSQLOps(DataAccessOps):
         # for the rows that survive its LIMIT (issue #7314). `candidates` used to
         # carry text/context/tags/source_memory_ids and was read twice, so
         # PostgreSQL materialized it: thousands of wide rows that spilled to temp
-        # files under the default 4MB work_mem on most calls. Now it is read once
-        # (by `scored`), so it is inlined, and only the top $2 ids are joined back.
+        # files under the default 4MB work_mem on most calls. Now it is read
+        # once and carries only id and source_memory_ids; only the top $2 ids are joined back.
+        #
+        # Keep `candidates` MATERIALIZED (issue #7542). Inlined, PostgreSQL plans the
+        # per-source probe and the scoring join as one tree, underestimates the join's
+        # outer side ~40x and picks the nested loop over connected_sources from #3510
+        # again: 1.2-4s where the materialized CTE takes ~30-110ms with a hash join.
+        # The fork additionally materializes `candidate_sources` (HINDSIGHT-002 scoring
+        # fence) so the scoring join reads the unnested pairs once.
         # Ranking ties break on id, so the same rows make the cut on every plan.
         all_rows = await conn.fetch(
             f"""
@@ -1341,7 +1348,7 @@ class PostgreSQLOps(DataAccessOps):
                     OFFSET 0
                 ) o
             ),
-            candidates AS (
+            candidates AS MATERIALIZED (
                 SELECT mu.id, mu.source_memory_ids
                 FROM {mu_table} mu
                 JOIN candidate_ids ci ON ci.id = mu.id
@@ -2154,14 +2161,14 @@ class PostgreSQLOps(DataAccessOps):
             return []
         return await conn.fetch(
             f"""
-            SELECT operation_id, task_payload, retry_count
+            SELECT operation_id, task_payload, retry_count,
+                   CASE WHEN next_retry_at IS NULL OR next_retry_at <= NOW() THEN 1 ELSE 0 END AS ready
             FROM {table}
             WHERE status = 'pending'
               AND task_payload IS NOT NULL
               AND operation_type = 'retain'
               AND bank_id = $1
               AND serialization_key = $2
-              AND (next_retry_at IS NULL OR next_retry_at <= NOW())
             ORDER BY created_at, operation_id
             LIMIT $3
             FOR UPDATE SKIP LOCKED
