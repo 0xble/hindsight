@@ -73,3 +73,17 @@ fn refresh_and_ocr_failure_reasons_do_not_alias() {
         );
     }
 }
+
+#[test]
+fn query_parameter_enum_keeps_operation_scoped_name_when_title_collides() {
+    // `role` is titled "Role" on several component models with different
+    // values; the search_sessions query parameter must still get its own type.
+    for role in [
+        types::SearchSessionsRole::User,
+        types::SearchSessionsRole::Assistant,
+    ] {
+        let wire = serde_json::to_value(&role).unwrap();
+        let back: types::SearchSessionsRole = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(back.to_string(), wire.as_str().unwrap());
+    }
+}

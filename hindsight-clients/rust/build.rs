@@ -259,12 +259,52 @@ fn scope_inline_enum_titles(spec: &mut serde_json::Value) {
         for schema in schemas.values() {
             collect(schema, &mut titles);
         }
-        let collisions = titles
+        let collisions: BTreeSet<String> = titles
             .into_iter()
             .filter_map(|(title, values)| (values.len() > 1).then_some(title))
             .collect();
-        for (name, schema) in schemas {
+        for (name, schema) in schemas.iter_mut() {
             scope(schema, name, false, &collisions);
+        }
+        // Scoping removes the colliding titles from components, so the later
+        // dedupe pass would treat a same-titled query parameter as the first
+        // owner and keep the bare title (e.g. `Role` instead of
+        // `SearchSessionsRole`). Give such parameters the operation-prefixed
+        // name the dedupe pass would have chosen.
+        let Some(paths) = spec.get_mut("paths").and_then(|v| v.as_object_mut()) else {
+            return;
+        };
+        for operation in paths
+            .values_mut()
+            .filter_map(|p| p.as_object_mut())
+            .flat_map(|p| p.values_mut())
+        {
+            let prefix = pascal_case(
+                operation
+                    .get("operationId")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(""),
+            );
+            let Some(params) = operation
+                .get_mut("parameters")
+                .and_then(|v| v.as_array_mut())
+            else {
+                continue;
+            };
+            for schema in params.iter_mut().filter_map(|p| p.get_mut("schema")) {
+                let Some(title) = schema
+                    .get("title")
+                    .and_then(|v| v.as_str())
+                    .filter(|title| collisions.contains(&title_key(title)))
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                if schema.get("enum").is_some() {
+                    let title: String = title.chars().filter(|c| c.is_alphanumeric()).collect();
+                    schema["title"] = serde_json::json!(format!("{prefix}{title}"));
+                }
+            }
         }
     }
 }
