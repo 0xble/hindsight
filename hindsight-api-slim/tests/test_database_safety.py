@@ -283,6 +283,39 @@ def test_pg0_fixture_drops_only_worker_owned_instances(request, monkeypatch, tmp
     postgres.stop.assert_not_awaited()
 
 
+def test_worker_owned_pg0_instances_get_separate_data_dirs(request, monkeypatch, tmp_path):
+    """Parallel workers must never share one data folder: dropping one would delete it under the rest."""
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import hindsight_api.migrations
+
+    conftest = next(
+        plugin
+        for plugin in request.config.pluginmanager.get_plugins()
+        if getattr(plugin, "__file__", None) == str(Path(__file__).with_name("conftest.py"))
+    )
+    constructor = Mock(
+        side_effect=lambda **kwargs: SimpleNamespace(
+            ensure_running=AsyncMock(return_value="postgresql://localhost:5575/db"), drop=AsyncMock()
+        )
+    )
+    monkeypatch.setattr(conftest, "EmbeddedPostgres", constructor)
+    monkeypatch.setattr(conftest, "_cleanup_stale_test_data", lambda url: None)
+    monkeypatch.setattr(hindsight_api.migrations, "run_migrations", lambda url: None)
+    data_dirs = []
+    for worker_id in ("gw0", "gw1"):
+        worker_dir = tmp_path / "session" / worker_id
+        worker_dir.mkdir(parents=True)
+        fixture = conftest.pg0_db_url.__wrapped__(None, SimpleNamespace(getbasetemp=lambda d=worker_dir: d), worker_id)
+        next(fixture)
+        fixture.close()
+        data_dirs.append(Path(constructor.call_args.kwargs["data_dir"]))
+    assert data_dirs[0] != data_dirs[1]
+    for data_dir in data_dirs:
+        assert data_dir.parent == conftest.DEFAULT_PG0_DATA_DIR
+
+
 @pytest.mark.parametrize("port", [5436, 5556])
 @pytest.mark.parametrize("as_bytes", [False, True])
 def test_unix_socket_refused_before_os_connect(request, monkeypatch, port, as_bytes):

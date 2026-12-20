@@ -404,6 +404,10 @@ def pg0_db_url(db_url, tmp_path_factory, worker_id) -> Iterator[str]:
     if owns_instance:
         # The pytest session directory also separates concurrent runs/worktrees.
         pg0_instance_name = f"{pg0_instance_name}-{root_tmp_dir.name}-{worker_id}"
+        # Each worker-owned server needs a data folder of its own: servers sharing one
+        # folder corrupt each other, and dropping one deletes the folder under the rest.
+        if pg0_data_dir is not None:
+            pg0_data_dir = str(Path(pg0_data_dir) / pg0_instance_name)
 
     pg0 = None
 
