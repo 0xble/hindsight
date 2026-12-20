@@ -123,6 +123,9 @@ it does not merge separate guard lineage into an ordinary exact twin.
   `ProviderRateLimitResetError`, which the worker parks without spending a retry,
   so queued work is deferred rather than failed or dropped. Concurrent requests
   read the same per-member pause, so a burst cannot probe past it.
+  A long sequence of brief recoveries can keep doubling the failure delay.
+  Cap the integer before applying jitter so the fallback remains available
+  even after thousands of failures. A sustained recovery resets the delay.
 - **Surfaces:** `engine/multi_llm.py`, `engine/providers/codex_llm.py`,
   `tests/test_multi_llm_provider.py`, `tests/test_codex_stream_failure.py`
 - **Related upstream:** [#7102](https://github.com/hindsightai/hindsight/pull/7102)
@@ -136,7 +139,8 @@ it does not merge separate guard lineage into an ordinary exact twin.
 - **Regression:** `uv run --frozen pytest tests/test_multi_llm_provider.py tests/test_codex_stream_failure.py tests/test_codex_quota_reset_defer.py tests/test_provider_quota_reset_defer.py`
 - **Rollback:** Revert this scoped change; no data or routing rollback is needed.
 - **Retire when:** Released upstream skips a member inside a pause it named and
-  parks the caller when all members are paused, and passes this regression.
+  parks the caller when all members are paused, and passes the bounded
+  cooldown and recovery regressions.
 
 ## HINDSIGHT-013: Row-lock order across link insert and document replacement
 
