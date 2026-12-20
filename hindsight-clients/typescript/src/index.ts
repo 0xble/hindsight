@@ -1214,7 +1214,7 @@ export class HindsightClient {
     if (options.sessionLearnRules !== undefined)
       updates.session_learn_rules = options.sessionLearnRules;
     if (options.consolidationSourceFactsMaxTokens !== undefined)
-    updates.consolidation_source_facts_max_tokens = options.consolidationSourceFactsMaxTokens;
+      updates.consolidation_source_facts_max_tokens = options.consolidationSourceFactsMaxTokens;
     if (options.consolidationSourceFactsMaxTokensPerObservation !== undefined)
       updates.consolidation_source_facts_max_tokens_per_observation =
         options.consolidationSourceFactsMaxTokensPerObservation;
