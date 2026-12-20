@@ -19,6 +19,7 @@ from hindsight_client_api.api.documents_api import DocumentsApi
 from hindsight_client_api.api.llm_traces_api import LLMTracesApi
 from hindsight_client_api.api.memory_api import MemoryApi
 from hindsight_client_api.api.monitoring_api import MonitoringApi
+from hindsight_client_api.models.llm_request_entry import LLMRequestEntry
 from hindsight_client_api.models.llm_request_list_response import LLMRequestListResponse
 from hindsight_client_api.models.recall_request import RecallRequest
 from hindsight_client_api.models.reflect_request import ReflectRequest
@@ -37,6 +38,16 @@ BEFORE_QUERY = "before-private-story: which instrument does the fixture musician
 AFTER_QUERY = "after-private-story: which instrument does the fixture musician play?"
 
 
+async def _full_entries(api: LLMTracesApi, bank_id: str, traces: LLMRequestListResponse) -> list[LLMRequestEntry]:
+    """Read every listed call in full: the list carries only a 2000-byte preview (#7563)."""
+    return [await api.get_llm_request(bank_id, entry.id) for entry in traces.items]
+
+
+async def _assert_no_private_query(api: LLMTracesApi, bank_id: str, traces: LLMRequestListResponse) -> None:
+    for entry in await _full_entries(api, bank_id, traces):
+        assert PRIVATE_QUERY not in entry.model_dump_json()
+
+
 async def _stable_public_traces(
     api: LLMTracesApi, bank_id: str, query: str, expected_calls: int
 ) -> LLMRequestListResponse:
@@ -49,7 +60,8 @@ async def _stable_public_traces(
         traces = await api.list_llm_requests(bank_id=bank_id, operation="reflect", limit=500)
         last_page = traces.model_dump_json()
         assert traces.total == len(traces.items), "the isolated story must inspect every trace"
-        control = [entry for entry in traces.items if query in json.dumps(entry.input)]
+        full = await _full_entries(api, bank_id, traces)
+        control = [entry for entry in full if query in json.dumps(entry.input)]
         assert len(control) <= expected_calls, "public tracing duplicated provider calls"
         assert all(entry.status == "success" for entry in control)
         # v1.2.0 tool turns are structured calls. Their completed `done` schema,
@@ -120,7 +132,7 @@ async def test_private_reads_leave_no_read_history_and_public_writes_resume(
         await settled(bank_id)
         during_private = await traces_api.list_llm_requests(bank_id=bank_id, operation="reflect", limit=500)
         assert during_private.total == len(during_private.items) == before_traces.total
-        assert all(PRIVATE_QUERY not in entry.model_dump_json() for entry in during_private.items)
+        await _assert_no_private_query(traces_api, bank_id, during_private)
 
         last = await client.areflect(bank_id=bank_id, query=AFTER_QUERY)
         assert last.model_dump() == first.model_dump()
@@ -128,7 +140,7 @@ async def test_private_reads_leave_no_read_history_and_public_writes_resume(
         after_calls = sum(AFTER_QUERY in call.all_text for call in llm.calls)
         after_traces = await _stable_public_traces(traces_api, bank_id, AFTER_QUERY, after_calls)
         assert after_traces.total > before_traces.total
-        assert all(PRIVATE_QUERY not in entry.model_dump_json() for entry in after_traces.items)
+        await _assert_no_private_query(traces_api, bank_id, after_traces)
         reflect_audit = await audit.list_audit_logs(bank_id=bank_id, action="reflect", limit=500)
         assert reflect_audit.total == len(reflect_audit.items) == 2
         recall_audit = await audit.list_audit_logs(bank_id=bank_id, action="recall", limit=500)
