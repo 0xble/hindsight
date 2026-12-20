@@ -142,6 +142,7 @@ PATCH_REGRESSIONS=(
   tests/test_database_safety.py
   tests/test_codex_quota_reset_defer.py
   tests/test_provider_quota_reset_defer.py
+  tests/test_multi_llm_provider.py
   tests/test_op_cancellation.py
   tests/test_worker.py
   tests/test_ocr_quality.py

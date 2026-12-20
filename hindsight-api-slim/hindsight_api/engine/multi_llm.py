@@ -210,7 +210,12 @@ class MultiLLMProvider:
         if recovered_at is not None and now - recovered_at >= self._last_cooldown.get(idx, 0.0):
             self._failures.pop(idx, None)
         failures = self._failures[idx] = self._failures.get(idx, 0) + 1
-        delay = min(base * 2 ** (failures - 1) * _jitter(), _MAX_COOLDOWN_SECONDS)
+        # Brief recoveries can keep the streak alive indefinitely. The base is
+        # a positive integer and jitter only stretches it, so saturate before
+        # building a huge integer or converting it to a float.
+        exponent = min(failures - 1, _MAX_COOLDOWN_SECONDS.bit_length())
+        seconds = min(base * 2**exponent, _MAX_COOLDOWN_SECONDS)
+        delay = min(seconds * _jitter(), _MAX_COOLDOWN_SECONDS)
         self._cooldown_until[idx] = now + delay
         self._last_cooldown[idx] = delay
         return delay

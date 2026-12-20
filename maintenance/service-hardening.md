@@ -222,6 +222,15 @@ Run the API-local regression commands from `hindsight-api-slim`.
 
 ## v1.1.0 Decision And Provider Boundaries
 
+Brief recoveries can keep a provider's failure count growing. In
+`engine/multi_llm.py`, cap the exponent and the delay before applying jitter
+so a long outage cannot raise an overflow and interrupt failover. The next
+failure after a full cooldown of healthy service uses the configured base.
+Run `uv run --frozen pytest -n 0 tests/test_multi_llm_provider.py` from
+`hindsight-api-slim`. Keep this backport until the deployed release passes
+the 2,048-cycle recovery test without it. Rollback needs only the prior
+code and leaves stored data unchanged.
+
 The delta-refresh decision gate must AND the current caller's forced tag groups
 with the stored page filter before listing candidates. Neither decision-model
 input nor dry-run `based_on` may contain evidence outside that intersection.

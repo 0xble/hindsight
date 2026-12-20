@@ -170,6 +170,22 @@ async def test_failure_soon_after_recovery_keeps_backing_off(monkeypatch):
     assert a.calls == 3
 
 
+def test_brief_recoveries_cannot_overflow_the_cooldown(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A long run of intermittent failures stays capped and a lasting recovery resets the delay."""
+    clock = [1000.0]
+    monkeypatch.setattr("hindsight_api.engine.multi_llm.time.monotonic", lambda: clock[0])
+    chain = _failover(FakeMember("a", "RA"), FakeMember("b", "RB"))
+    for _ in range(2048):
+        delay = chain._cool_down(0)
+        assert 0 < delay <= 3600
+        assert chain._recover(0)
+        clock[0] += 1
+    assert chain._cool_down(0) == 3600
+    assert chain._recover(0)
+    clock[0] += 3600
+    assert chain._cool_down(0) == 60
+
+
 async def test_one_request_probes_a_member_after_its_cooldown(monkeypatch):
     """When the cooldown ends, the requests waiting behind it don't all hit the member at once."""
     clock = [1000.0]
