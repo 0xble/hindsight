@@ -979,8 +979,10 @@ async def test_nested_source_scope(memory, scoped_bank, request_context, monkeyp
                 "INSERT INTO entities (bank_id, canonical_name) VALUES ($1, $2) RETURNING id", owner, name
             )
             await pool.execute("INSERT INTO unit_entities (unit_id, entity_id) VALUES ($1, $2)", unit_id, entity_id)
+        # Scoped to `kind:rule`, which the rule source carries: an observation is labelled only by
+        # sources inside its scope (#7380), and this one must show the visible rule's entity.
         await pool.execute(
-            "UPDATE memory_units SET fact_type='observation', source_memory_ids=$1 WHERE id=$2",
+            "UPDATE memory_units SET fact_type='observation', source_memory_ids=$1, tags=ARRAY['kind:rule'] WHERE id=$2",
             [private, rule, foreign],
             obs,
         )

@@ -150,6 +150,8 @@ async def test_dispatch_line_names_the_client_id_and_the_child(caplog):
     engine.retain_batch_async = retain_batch_async
     engine._supersede_by_newer_retain_of_same_document = AsyncMock(return_value=None)
     engine._build_retain_outbox_callback_factory = Mock(return_value=None)
+    # The parent-id lookup (#7447) reads async_operations; a child without a parent keeps its own id.
+    engine._submitted_operation_ids = AsyncMock(side_effect=lambda ids: list(ids))
     task = {
         "bank_id": "brianle",
         "operation_id": "child-1",
