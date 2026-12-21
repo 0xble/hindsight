@@ -146,15 +146,21 @@ async def test_unlimited_round_processes_all(memory: MemoryEngine, request_conte
 
 
 @pytest.mark.asyncio
-async def test_capped_pending_count_is_logged_as_a_floor(memory: MemoryEngine, request_context, caplog):
+@pytest.mark.parametrize(("count", "reported"), [(6, "at least 3"), (3, "2")])
+async def test_capped_pending_count_is_logged_as_a_floor(
+    memory: MemoryEngine, request_context, caplog, count, reported
+):
     """A backlog past the count cap must not be logged as an exact total (#7582): '100000'
     unchanged for hours reads as a stuck queue, while the real backlog can be any size above it."""
     bank_id = f"test-count-cap-{uuid.uuid4().hex[:8]}"
     await memory.ensure_bank_profile(bank_id=bank_id, request_context=request_context)
+    # Each short input must produce exactly one pending unit, independent of the extractor.
     with patch.object(
-        memory._config_resolver, "resolve_full_config", return_value=_make_config(enable_observations=False)
+        memory._config_resolver,
+        "resolve_full_config",
+        return_value=_make_config(enable_observations=False, retain_extraction_mode="chunks"),
     ):
-        for i in range(6):
+        for i in range(count):
             await memory.retain_async(
                 bank_id=bank_id,
                 content=f"Fact number {i}: The user enjoys activity {i} on weekends.",
@@ -171,8 +177,13 @@ async def test_capped_pending_count_is_logged_as_a_floor(memory: MemoryEngine, r
         patch.object(memory, "submit_async_consolidation"),
         caplog.at_level("INFO", logger="hindsight_api.engine.consolidation.consolidator"),
     ):
-        await run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
+        result = await run_consolidation_job(memory_engine=memory, bank_id=bank_id, request_context=request_context)
 
+    assert result["memories_processed"] == 1
+    pending = await memory.list_memory_units(
+        bank_id=bank_id, consolidation_state="pending", limit=1, request_context=request_context
+    )
+    assert pending["total"] == count - 1
     assert f"bank={bank_id} total_unconsolidated=3+" in caplog.text
-    assert "at least 2 remaining" in caplog.text
+    assert f"bank={bank_id} hit round limit of 1 memories, {reported} remaining." in caplog.text
     await memory.delete_bank(bank_id, request_context=request_context)

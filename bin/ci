@@ -96,9 +96,11 @@ PATCH_REGRESSIONS=(
   tests/test_delete_bank_leaves_no_rows.py
   tests/test_llm_wall_clock_timeout.py
   tests/test_consolidation_failure_isolation.py
+  tests/test_consolidation_round_limit.py
   tests/test_consolidation_prompt_budget.py
   tests/test_refresh_outcome_metadata.py
   tests/test_mental_model_delta_gate.py
+  tests/test_mental_model_scheduled_refresh.py
   tests/test_reflect_decision_orchestrated.py
   tests/test_bank_template_full_roundtrip.py
   tests/test_hierarchical_config.py

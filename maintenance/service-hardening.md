@@ -20,6 +20,11 @@ in the root contract.
 - **Upstream test alignment:** Upstream's refresh-outcome matrix expects a
   `MentalModelRefreshError` to be retried; the fork's copy expects the terminal
   failure instead, while other escaped refresh errors keep the generic retry.
+  In `tests/test_mental_model_scheduled_refresh.py`, verify that a rejected
+  search fails its operation and preserves the page. A transient cause leaves
+  future refreshes enabled. Exercise backoff with an escaped provider error.
+  In `tests/test_consolidation_round_limit.py`, compare the fresh pending
+  count after the round with both the capped and exact log messages.
   `consolidation_max_context_tokens` is bank-configurable, so it is also declared
   on `BankTemplateConfig` and exported with bank templates.
 - **Rollback:** Revert the listed commits; do not alter production data during source rollback.

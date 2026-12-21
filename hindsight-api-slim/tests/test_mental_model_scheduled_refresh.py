@@ -19,7 +19,7 @@ from hindsight_api.config import get_config
 from hindsight_api.engine.llm_interface import ProviderContentPolicyError, ProviderRateLimitResetError
 from hindsight_api.engine.maintenance import MaintenanceLoop
 from hindsight_api.engine.memories import get_memories
-from hindsight_api.engine.memory_engine import MemoryEngine, MentalModelRefreshError
+from hindsight_api.engine.memory_engine import MemoryEngine
 from hindsight_api.engine.reflect import ReflectToolExecutionError
 from hindsight_api.engine.response_models import MentalModelTrigger
 from hindsight_api.worker.exceptions import DeferOperation, RetryTaskAt
@@ -478,8 +478,9 @@ async def test_a_temporary_provider_failure_does_not_pause_automatic_refresh(
     [(TimeoutError("Timeout on reading data from socket"), False), (_ProviderStatusError(400), True)],
     ids=["reranker-timeout", "reranker-bad-request"],
 )
+@pytest.mark.parametrize("last_attempt", [False, True], ids=["first", "last"])
 async def test_a_failed_search_inside_the_real_refresh_pauses_only_when_permanent(
-    memory: MemoryEngine, request_context, monkeypatch, cause, paused
+    memory: MemoryEngine, request_context, monkeypatch, cause, paused, last_attempt
 ):
     """#6582: the tests above fake ``refresh_mental_model`` itself, so they skipped the
     place a failed reflect search is recorded — and that place paused on every failure.
@@ -496,8 +497,32 @@ async def test_a_failed_search_inside_the_real_refresh_pauses_only_when_permanen
         raise _reflect_tool_failure(tei_error)
 
     monkeypatch.setattr(memory, "_execute_mental_model_refresh", _fail)
-    with pytest.raises(MentalModelRefreshError):
-        await _run_last_attempt(memory, bank, mm_id)
+    # HINDSIGHT-002 settles a guarded refusal on the operation. The decision to
+    # pause the next automatic refresh still depends on the underlying cause.
+    _stall_worker(memory, monkeypatch)
+    queued = await memory.submit_async_refresh_mental_model(
+        bank_id=bank, mental_model_id=mm_id, request_context=request_context
+    )
+    await _mark_processing(memory, queued["operation_id"])
+    await memory.execute_task(
+        {
+            "type": "refresh_mental_model",
+            "bank_id": bank,
+            "mental_model_id": mm_id,
+            "operation_id": queued["operation_id"],
+            "_retry_count": get_config().worker_max_retries if last_attempt else 0,
+        }
+    )
+    status = await memory.get_operation_status(
+        bank_id=bank, operation_id=queued["operation_id"], request_context=request_context
+    )
+    assert status["status"] == "failed"
+    assert status["result_metadata"]["outcome"] == "refresh_failed_error"
+    assert status["result_metadata"]["failure_reason"] == "retrieval_failed"
+    model = await memory.get_mental_model(bank_id=bank, mental_model_id=mm_id, request_context=request_context)
+    assert model["content"] == "body"
+    history = await memory.get_mental_model_history(bank, mm_id, request_context=request_context)
+    assert [h["kind"] for h in history] == ["refresh_failed"]
     assert await memory._automatic_refresh_paused(bank, mm_id) is paused
 
 
@@ -516,7 +541,9 @@ async def test_a_failed_attempt_with_a_retry_left_does_not_pause(memory: MemoryE
     )
 
     async def _fail(*args, **kwargs):
-        raise _reflect_tool_failure(_ProviderStatusError(400))
+        # An escaped provider exception reaches the worker's normal retry path.
+        # The wrapped search refusal above ends the operation on its first attempt.
+        raise _ProviderStatusError(400)
 
     monkeypatch.setattr(memory, "_execute_mental_model_refresh", _fail)
     task = {
@@ -538,7 +565,7 @@ async def test_a_failed_attempt_with_a_retry_left_does_not_pause(memory: MemoryE
     assert during_backoff == {"operation_id": queued["operation_id"], "deduplicated": True}
 
     # The same failure on the last attempt fails the operation, and that pauses the page.
-    with pytest.raises(MentalModelRefreshError):
+    with pytest.raises(_ProviderStatusError, match="provider answered 400"):
         await memory.execute_task({**task, "_retry_count": get_config().worker_max_retries})
     assert await memory._automatic_refresh_paused(bank, mm_id) is True
 
