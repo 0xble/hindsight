@@ -77,6 +77,45 @@ class TestSyntheticCodexUserMessage:
         raw = "We should update AGENTS.md instructions for this repo."
         assert not is_synthetic_codex_user_message(raw)
 
+    @pytest.mark.parametrize("rich", [False, True])
+    @pytest.mark.parametrize("kinds", [
+        None,
+        ["agents_md.instructions", "environments.environment_context"],
+    ])
+    def test_removes_global_setup_without_losing_the_next_request(self, tmp_path, rich, kinds):
+        setup = ["# AGENTS.md instructions\n\n<INSTRUCTIONS>setup only</INSTRUCTIONS>",
+                 "<environment_context>workspace</environment_context>"]
+        items = [self.user_entry(setup, kinds), self.user_entry(["What changed?"], ["user.text"])]
+        messages = read_transcript(_write_jsonl(tmp_path, items), include_tool_calls=rich)
+        expected = [{"type": "text", "text": "What changed?"}] if rich else "What changed?"
+        assert messages == [{"role": "user", "content": expected, "source_timestamp": items[1]["timestamp"]}]
+
+    @pytest.mark.parametrize("rich", [False, True])
+    def test_respects_item_positions_and_preserves_literal_user_examples(self, tmp_path, rich):
+        literal = "# AGENTS.md instructions for /example\n<INSTRUCTIONS>quoted</INSTRUCTIONS>"
+        item = self.user_entry(["internal", literal, "Explain this."],
+                               ["plugins.usage_instructions", "user.text", "future.kind"])
+        item["payload"]["content"].insert(0, {"type": "input_image"})
+        item["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"].insert(0, "user.image")
+        messages = read_transcript(_write_jsonl(tmp_path, [item]), include_tool_calls=rich)
+        expected = literal + "\nExplain this."
+        assert messages[0]["content"] == ([{"type": "text", "text": expected}] if rich else expected)
+
+    @pytest.mark.parametrize("kinds", [None, ["agents_md.instructions"], [None, "user.text"]])
+    def test_missing_or_malformed_kinds_filter_only_complete_setup_items(self, tmp_path, kinds):
+        literal = "# AGENTS.md instructions\n<INSTRUCTIONS>example</INSTRUCTIONS>\nWhat does this mean?"
+        item = self.user_entry(["<recommended_plugins>tools</recommended_plugins>", literal], kinds)
+        messages = read_transcript(_write_jsonl(tmp_path, [item]))
+        assert messages[0]["content"] == literal
+
+    @staticmethod
+    def user_entry(texts, kinds):
+        payload = {"type": "message", "role": "user",
+                   "content": [{"type": "input_text", "text": text} for text in texts]}
+        if kinds is not None:
+            payload["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": kinds}
+        return {"type": "response_item", "timestamp": "2026-12-20T13:21:02Z", "payload": payload}
+
 
 # ---------------------------------------------------------------------------
 # read_transcript — flat format

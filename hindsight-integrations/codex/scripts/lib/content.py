@@ -68,23 +68,47 @@ def strip_memory_tags(content: str) -> str:
     return _MEMORY_TAG_RE.sub("", content)
 
 
-def is_synthetic_codex_user_message(content: str) -> bool:
-    """Return True for setup messages Codex persists as user chat.
+_STARTUP_KINDS = {
+    "agents_md.instructions",
+    "environments.instructions",
+    "environments.environment_context",
+    "plugins.recommendations",
+    "plugins.usage_instructions",
+}
 
-    Codex records AGENTS.md startup instructions as a normal user message in
-    rollout JSONL. Retaining those messages teaches Hindsight about hook and
-    agent rules instead of the user's work, and can create very large retain
-    payloads in long-running sessions.
-    """
+
+def is_synthetic_codex_user_message(content: str) -> bool:
+    """Recognize a complete startup item in a rollout without reliable kind labels."""
     if not isinstance(content, str):
         return False
+    text = strip_memory_tags(content).strip()
+    if re.match(r"# AGENTS\.md instructions(?: for [^\r\n]+)?\r?\n\s*<INSTRUCTIONS>", text):
+        return text.endswith("</INSTRUCTIONS>")
+    for tag in ("environment_context", "recommended_plugins"):
+        end = f"</{tag}>"
+        if text.startswith(f"<{tag}>"):
+            return text.endswith(end) and text.count(end) == 1
+    return False
 
-    stripped = content.lstrip()
-    return (
-        stripped.startswith("# AGENTS.md instructions for ")
-        and "<INSTRUCTIONS>" in stripped
-        and "</INSTRUCTIONS>" in stripped
-    )
+
+def _user_text(payload: dict) -> str:
+    # Match the coding-agents reader. The labels cover every item, including
+    # images. Filtering after joining can leak setup or erase the real question.
+    items = payload.get("content", [])
+    metadata = payload.get("internal_chat_message_metadata_passthrough")
+    kinds = metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
+    if (
+        isinstance(kinds, list)
+        and len(kinds) == len(items)
+        and all(isinstance(kind, str) and kind for kind in kinds)
+    ):
+        items = [item for item, kind in zip(items, kinds) if kind not in _STARTUP_KINDS]
+    else:
+        items = [
+            item for item in items
+            if isinstance(item, dict) and not is_synthetic_codex_user_message(item.get("text"))
+        ]
+    return _extract_text_from_content_blocks(items)
 
 
 # ---------------------------------------------------------------------------
@@ -154,16 +178,10 @@ def _read_transcript_text(transcript_path: str) -> list:
                             # Only include final_answer for assistant (not reasoning/intermediary)
                             if role == "assistant" and payload.get("phase") != "final_answer":
                                 continue
-                            content_blocks = payload.get("content", [])
-                            text_parts = []
-                            for block in content_blocks:
-                                if isinstance(block, dict) and block.get("type") in ("input_text", "output_text"):
-                                    t = block.get("text", "").strip()
-                                    if t:
-                                        text_parts.append(t)
-                            text = "\n".join(text_parts).strip()
-                            if role == "user" and is_synthetic_codex_user_message(text):
-                                continue
+                            if role == "user":
+                                text = _user_text(payload)
+                            else:
+                                text = _extract_text_from_content_blocks(payload.get("content", []))
                             if text:
                                 message = {"role": role, "content": text}
                                 if source_timestamp is not None:
@@ -246,11 +264,9 @@ def _read_transcript_rich(transcript_path: str) -> list:
                     if ptype == "message":
                         role = payload.get("role", "")
                         if role == "user":
-                            _flush_assistant()
-                            text = _extract_text_from_content_blocks(payload.get("content", []))
-                            if is_synthetic_codex_user_message(text):
-                                continue
+                            text = _user_text(payload)
                             if text:
+                                _flush_assistant()
                                 message = {"role": "user", "content": [{"type": "text", "text": text}]}
                                 if source_timestamp is not None:
                                     message["source_timestamp"] = source_timestamp

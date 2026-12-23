@@ -37,6 +37,13 @@ adopting source through `hindsight-docs/static/get-codex`. That installer also
 rewrites host wiring, so a runtime-only repair must preserve the existing hooks,
 configuration and authentication rather than rerun its broad installation.
 
+Codex can store global instructions and workspace context as user messages.
+The standalone reader follows the [coding-agents reader](../hindsight-integrations/coding-agents/src/core/transcript-codex.ts)
+and matches startup labels against the original content positions, including
+images. Keep user text, unknown labels and source times. For older rollouts,
+filter only complete startup items before joining the text. Run the text and
+tool-inclusive cases in `tests/test_content.py` when changing this boundary.
+
 - **Coupled surfaces:** `recall.py`, `recall_launcher.py`,
   `lib/recall_context.py`, `lib/token_budget.py`, hook template and
   `hindsight-docs/static/get-codex`. Preserve whole-fact packing and accurate
@@ -51,7 +58,8 @@ configuration and authentication rather than rerun its broad installation.
   Set `CODEX_TEST_O200K_ASSET` to the installer-provisioned asset to require the
   exact-tokenizer cases, otherwise they skip. `test_recall_launcher.py` proves
   stale-interpreter recovery through real subprocesses. Also check the installer
-  with `bash -n hindsight-docs/static/get-codex`. Current qualification passes all 209 integration tests with the pinned local o200k asset and no skips; the installer source regression is red on `aa7d9724f`. Direct raw-source checks confirm all three fork-owned helper URLs return 200 from the fork and 404 from upstream.
+  with `bash -n hindsight-docs/static/get-codex`. Verify the fork-owned helper
+  URLs against the published source before adoption.
 - **Adopt Or Retire:** Replace this unit only when an upstream equivalent passes
   the complete rendering, whole-fact, emitted-count and offline recovery
   regressions. A deliberate migration to another coding-agent integration also
