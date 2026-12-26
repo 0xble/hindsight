@@ -48,6 +48,68 @@ def write_rollout(tmp_path, entries):
     return path
 
 
+def final_record(text: str, turn: str = "turn-1") -> dict:
+    record = native_message("assistant", text, "2020-03-05T00:05:00Z")
+    record["payload"]["internal_chat_message_metadata_passthrough"] = {"turn_id": turn}
+    return record
+
+
+@pytest.mark.parametrize("rich", [False, True])
+def test_compaction_evidence_applies_only_to_the_adjacent_response(tmp_path: Path, rich: bool) -> None:
+    usage = {"type": "token_usage_record", "payload": {"turn_id": "turn-1", "response_id": "response-1"}}
+    marker = {"type": "compacted", "payload": {"compaction_response_id": "response-1"}}
+    original = [
+        native_message("user", "Keep this question."),
+        final_record("Repeated answer."),
+        {"type": "response_item", "payload": {"type": "function_call", "name": "inspect", "arguments": "{}"}},
+        {"type": "response_item", "payload": {"type": "function_call_output", "output": "result"}},
+        final_record("Repeated answer."),
+        {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "turn-1"}},
+    ]
+    expected = read_transcript(write_rollout(tmp_path, original), include_tool_calls=rich)
+    assert json.dumps(expected).count("Repeated answer.") == 2
+    # A compaction can quote a genuine answer. Its text is not a deduplication key.
+    count = {"type": "event_msg", "payload": {"type": "token_count"}}
+    compact = [final_record("Repeated answer."), usage, count, marker]
+    entries = original[:3] + compact + [final_record("Internal recap."), usage, marker] + original[3:]
+    assert read_transcript(write_rollout(tmp_path, entries), include_tool_calls=rich) == expected
+
+
+@pytest.mark.parametrize("rich", [False, True])
+def test_uncertain_compaction_keeps_the_reply(tmp_path: Path, rich: bool) -> None:
+    answer = final_record("Keep this reply.")
+    usage = {"type": "token_usage_record", "payload": {"turn_id": "turn-1", "response_id": "response-1"}}
+    marker = {"type": "compacted", "payload": {"compaction_response_id": "response-1"}}
+    count = {"type": "event_msg", "payload": {"type": "token_count"}}
+    for records in (
+        [answer],
+        [answer, usage],
+        [answer, usage, count],
+        [answer, usage, count, count, marker],
+        [answer, usage, count, {"type": "event_msg", "payload": {"type": "task_complete"}}, marker],
+        [answer, usage, {"type": "event_msg", "payload": {"type": "token_count", "turn_id": "other"}}, marker],
+        [answer, usage, {"type": "response_item", "payload": {"type": "function_call"}}, marker],
+        [answer, usage, count, {"type": "compacted", "payload": {"compaction_response_id": "other"}}],
+        [answer, usage, {"type": "compacted", "payload": {"compaction_response_id": "response-1", "turn_id": "other"}}],
+        [answer, usage, {"type": "response_item", "payload": None}, marker],
+        [answer, usage, {"type": "event_msg", "payload": None}, marker],
+        [answer, usage, None, marker],
+        [final_record("Keep this reply.", ""), usage, marker],
+        [native_message("assistant", "Keep this reply."), usage, marker],
+        [answer, marker],
+        [answer, usage, {"type": "compacted", "payload": {"compaction_response_id": "other"}}],
+        [final_record("Keep this reply.", "other"), usage, marker],
+        [answer, {"type": "token_usage_record", "payload": {"turn_id": "turn-1"}}, {"type": "compacted"}],
+        [answer, usage, {"type": "event_msg", "payload": {"type": "task_complete"}}, marker],
+        [answer, usage, native_message("user", "A new request."), marker],
+    ):
+        messages = read_transcript(write_rollout(tmp_path, records), include_tool_calls=rich)
+        assert "Keep this reply." in json.dumps(messages)
+    path = write_rollout(tmp_path, [answer, usage])
+    path.write_text(path.read_text() + '\n{broken\n' + json.dumps(marker))
+    assert "Keep this reply." in json.dumps(read_transcript(path, include_tool_calls=rich))
+
+
 @contextmanager
 def capture_http():
     received = []
@@ -81,6 +143,10 @@ def test_real_hook_preserves_multi_day_source_times_and_filters(tmp_path, rich):
     third = "2020-03-06T01:02:03Z"
     entries = [
         native_message("user", "Today I approved the synthetic first phase.", first),
+        final_record("Internal compaction record."),
+        {"type": "token_usage_record", "payload": {"turn_id": "turn-1", "response_id": "response-1"}},
+        {"type": "event_msg", "payload": {"type": "token_count"}},
+        {"type": "compacted", "payload": {"compaction_response_id": "response-1"}},
         native_message("assistant", "I plan the next synthetic phase tomorrow.", second),
         {
             "timestamp": third,
@@ -139,6 +205,7 @@ def test_real_hook_preserves_multi_day_source_times_and_filters(tmp_path, rich):
     assert item["document_id"] == "synthetic-time-session"
     assert "timestamp" not in item and "event_date" not in item
     content = item["content"]
+    assert "Internal compaction record" not in content
     for stamp in [first, second, third]:
         assert stamp in content
     for excluded in ["Recalled poison", "Recalled echo", "intermediary reasoning", "2020-02-30"]:

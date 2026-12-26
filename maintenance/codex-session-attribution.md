@@ -14,6 +14,12 @@ Upstream guidance was checked at `ec39e10900c6a971f1a73cd37402228d5cccaa25` on `
 - **Regression:** Run `uv run --no-project --with pytest --with tiktoken==0.12.0 pytest hindsight-integrations/codex/tests -q`. Client tests inspect item-scoped HTTP requests. Hook tests exercise actual Codex response-item input, preserve roles and qualifications in both JSON and text formats, reject invalid config before requests, prevent bank-wide PATCH from retain, recall and SessionStart for explicit strategies, retain the legacy default route, and prohibit fallback after a strategy rejection. Deterministic checks prove request construction and prompt delivery, not real-LLM attribution fidelity.
 - **Adopt Or Retire:** Retire this compatibility patch when the active integration selects an equivalent reviewed session strategy and passes source-role, status and isolation checks. Rollback restores the standalone client's legacy request route, without changing bank configuration or deleting historical facts. Installation and bank selection need separate runtime verification after source delivery.
 
+## Compaction and replies
+
+The standalone Python integration can receive both a generated summary and a genuine reply labeled `final_answer`. Preserve the whole conversation. Omit a summary only when the next usage record names the same turn and the following compaction names that response ID. A single token-count event can separate those records. Never infer compaction from matching text. If the sequence breaks, keep the reply.
+
+Use the [offline checks](TEST.md#codex-conversation-after-compaction) when changing either reader. Retire this filter with the standalone integration once the replacement preserves those examples. Rolling back the reader restores the previous projection on the next invocation. Neither installation nor rollback rewrites existing memory documents.
+
 ## Source Timestamp Fidelity
 
 The selected v1.2.0 release removes the standalone Python integration. Its

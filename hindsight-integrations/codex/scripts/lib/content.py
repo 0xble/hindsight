@@ -23,6 +23,7 @@ Codex rollout format (JSONL):
 import json
 import os
 import re
+from collections.abc import Iterable, Iterator
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -156,45 +157,103 @@ def read_transcript(transcript_path: str, include_tool_calls: bool = False) -> l
     return _read_transcript_text(transcript_path)
 
 
+def _conversation_entries(lines: Iterable[str]) -> Iterator[dict]:
+    """Omit only a final answer explicitly identified as an internal compaction."""
+    pending = None
+    response_id = None
+    turn_id = None
+    counted = False
+    for line in lines:
+        try:
+            entry = json.loads(line)
+        except json.JSONDecodeError:
+            # A broken record interrupts the chain of evidence.
+            entry = None
+        if not isinstance(entry, dict):
+            entry = {}
+        kind = entry.get("type")
+        payload = entry.get("payload")
+        if not isinstance(payload, dict):
+            payload = {}
+
+        # Codex also labels compaction output final_answer. Only the adjacent
+        # usage record links a message's turn to the compaction response ID.
+        # A token_count event can accompany that usage record.
+        if pending is not None:
+            if response_id is None and kind == "token_usage_record" and payload.get("turn_id") == turn_id:
+                candidate = payload.get("response_id")
+                if isinstance(candidate, str) and candidate.strip():
+                    response_id = candidate
+                    counted = False
+                    continue
+            if (
+                response_id
+                and not counted
+                and kind == "event_msg"
+                and payload.get("type") == "token_count"
+                and payload.get("turn_id", turn_id) == turn_id
+            ):
+                counted = True
+                continue
+            if not (
+                response_id
+                and kind == "compacted"
+                and payload.get("compaction_response_id") == response_id
+                and payload.get("turn_id", turn_id) == turn_id
+            ):
+                yield pending
+            pending = None
+            response_id = None
+
+        if (
+            kind == "response_item"
+            and payload.get("type") == "message"
+            and payload.get("role") == "assistant"
+            and payload.get("phase") == "final_answer"
+        ):
+            metadata = payload.get("internal_chat_message_metadata_passthrough")
+            turn_id = metadata.get("turn_id") if isinstance(metadata, dict) else None
+            if isinstance(turn_id, str) and turn_id.strip():
+                pending = entry
+                continue
+        if kind not in ("response_item", "event_msg") or isinstance(entry.get("payload"), dict):
+            yield entry
+    if pending is not None:
+        yield pending
+
+
 def _read_transcript_text(transcript_path: str) -> list:
     """Legacy text-only transcript reader."""
     messages = []
     try:
         with open(transcript_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                    source_timestamp = _validate_source_timestamp(entry.get("timestamp"))
-                    # Codex response_item format
-                    if entry.get("type") == "response_item":
-                        payload = entry.get("payload", {})
-                        if payload.get("type") == "message":
-                            role = payload.get("role", "")
-                            if role not in ("user", "assistant"):
-                                continue
-                            # Only include final_answer for assistant (not reasoning/intermediary)
-                            if role == "assistant" and payload.get("phase") != "final_answer":
-                                continue
-                            if role == "user":
-                                text = _user_text(payload)
-                            else:
-                                text = _extract_text_from_content_blocks(payload.get("content", []))
-                            if text:
-                                message = {"role": role, "content": text}
-                                if source_timestamp is not None:
-                                    message["source_timestamp"] = source_timestamp
-                                messages.append(message)
-                    # Flat format (testing / future compatibility)
-                    elif "role" in entry and "content" in entry:
-                        message = {"role": entry["role"], "content": entry["content"]}
-                        if source_timestamp is not None:
-                            message["source_timestamp"] = source_timestamp
-                        messages.append(message)
-                except json.JSONDecodeError:
-                    continue
+            for entry in _conversation_entries(f):
+                source_timestamp = _validate_source_timestamp(entry.get("timestamp"))
+                # Codex response_item format
+                if entry.get("type") == "response_item":
+                    payload = entry.get("payload", {})
+                    if payload.get("type") == "message":
+                        role = payload.get("role", "")
+                        if role not in ("user", "assistant"):
+                            continue
+                        # Only include final_answer for assistant (not reasoning/intermediary)
+                        if role == "assistant" and payload.get("phase") != "final_answer":
+                            continue
+                        if role == "user":
+                            text = _user_text(payload)
+                        else:
+                            text = _extract_text_from_content_blocks(payload.get("content", []))
+                        if text:
+                            message = {"role": role, "content": text}
+                            if source_timestamp is not None:
+                                message["source_timestamp"] = source_timestamp
+                            messages.append(message)
+                # Flat format (testing / future compatibility)
+                elif "role" in entry and "content" in entry:
+                    message = {"role": entry["role"], "content": entry["content"]}
+                    if source_timestamp is not None:
+                        message["source_timestamp"] = source_timestamp
+                    messages.append(message)
     except OSError:
         pass
     return messages
@@ -220,14 +279,7 @@ def _read_transcript_rich(transcript_path: str) -> list:
 
     try:
         with open(transcript_path, encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
+            for entry in _conversation_entries(f):
                 source_timestamp = _validate_source_timestamp(entry.get("timestamp"))
                 assistant_start = len(assistant_blocks)
 
