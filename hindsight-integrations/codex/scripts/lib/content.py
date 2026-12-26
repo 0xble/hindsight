@@ -96,6 +96,8 @@ def _user_text(payload: dict) -> str:
     # Match the coding-agents reader. The labels cover every item, including
     # images. Filtering after joining can leak setup or erase the real question.
     items = payload.get("content", [])
+    if not isinstance(items, list):
+        return ""
     metadata = payload.get("internal_chat_message_metadata_passthrough")
     kinds = metadata.get("content_item_kinds") if isinstance(metadata, dict) else None
     if (
@@ -157,7 +159,7 @@ def read_transcript(transcript_path: str, include_tool_calls: bool = False) -> l
     return _read_transcript_text(transcript_path)
 
 
-def _conversation_entries(lines: Iterable[str]) -> Iterator[dict]:
+def _conversation_entries(lines: Iterable[bytes]) -> Iterator[dict]:
     """Omit only a final answer explicitly identified as an internal compaction."""
     pending = None
     response_id = None
@@ -165,8 +167,10 @@ def _conversation_entries(lines: Iterable[str]) -> Iterator[dict]:
     counted = False
     for line in lines:
         try:
-            entry = json.loads(line)
-        except json.JSONDecodeError:
+            # A writer can stop mid-character. Decode a single record so an
+            # incomplete final line cannot invalidate earlier replies.
+            entry = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
             # A broken record interrupts the chain of evidence.
             entry = None
         if not isinstance(entry, dict):
@@ -226,7 +230,7 @@ def _read_transcript_text(transcript_path: str) -> list:
     """Legacy text-only transcript reader."""
     messages = []
     try:
-        with open(transcript_path, encoding="utf-8") as f:
+        with open(transcript_path, "rb") as f:
             for entry in _conversation_entries(f):
                 source_timestamp = _validate_source_timestamp(entry.get("timestamp"))
                 # Codex response_item format
@@ -278,7 +282,7 @@ def _read_transcript_rich(transcript_path: str) -> list:
             assistant_blocks = []
 
     try:
-        with open(transcript_path, encoding="utf-8") as f:
+        with open(transcript_path, "rb") as f:
             for entry in _conversation_entries(f):
                 source_timestamp = _validate_source_timestamp(entry.get("timestamp"))
                 assistant_start = len(assistant_blocks)
@@ -475,11 +479,13 @@ def _read_transcript_rich(transcript_path: str) -> list:
 
 def _extract_text_from_content_blocks(content_blocks: list) -> str:
     """Extract text from Codex content blocks (input_text/output_text)."""
+    if not isinstance(content_blocks, list):
+        return ""
     text_parts = []
     for block in content_blocks:
         if isinstance(block, dict) and block.get("type") in ("input_text", "output_text"):
-            t = block.get("text", "").strip()
-            if t:
+            text = block.get("text")
+            if isinstance(text, str) and (t := text.strip()):
                 text_parts.append(t)
     return "\n".join(text_parts).strip()
 

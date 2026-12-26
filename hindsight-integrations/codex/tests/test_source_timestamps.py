@@ -110,6 +110,28 @@ def test_uncertain_compaction_keeps_the_reply(tmp_path: Path, rich: bool) -> Non
     assert "Keep this reply." in json.dumps(read_transcript(path, include_tool_calls=rich))
 
 
+@pytest.mark.parametrize("rich", [False, True])
+def test_interrupted_record_does_not_erase_surrounding_messages(tmp_path: Path, rich: bool) -> None:
+    answer = final_record("Keep the café reply.")
+    usage = {"type": "token_usage_record", "payload": {"turn_id": "turn-1", "response_id": "response-1"}}
+    marker = {"type": "compacted", "payload": {"compaction_response_id": "response-1"}}
+    path = write_rollout(tmp_path, [answer, usage])
+    before = path.read_bytes()
+    expected = read_transcript(path, include_tool_calls=rich)
+    assert expected
+    path.write_bytes(before + b'\n{"text":"\xe2\x82')
+    assert read_transcript(path, include_tool_calls=rich) == expected
+
+    empty = native_message("user", "unavailable")
+    empty["payload"]["content"] = None
+    for record in (b'{"text":"\xff"}', json.dumps(empty).encode()):
+        path.write_bytes(before + b"\n" + record + b"\n" + json.dumps(marker).encode())
+        assert read_transcript(path, include_tool_calls=rich) == expected
+    answer["payload"]["content"].insert(0, {"type": "output_text", "text": None})
+    answer["payload"]["content"].append({"type": "output_text", "text": None})
+    assert read_transcript(write_rollout(tmp_path, [answer]), include_tool_calls=rich) == expected
+
+
 @contextmanager
 def capture_http():
     received = []
