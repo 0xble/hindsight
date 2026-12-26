@@ -132,6 +132,31 @@ def test_interrupted_record_does_not_erase_surrounding_messages(tmp_path: Path, 
     assert read_transcript(write_rollout(tmp_path, [answer]), include_tool_calls=rich) == expected
 
 
+@pytest.mark.parametrize("tool", ["function_call_output", "custom_tool_call_output", "mcp_tool_call_end"])
+def test_null_tool_text_preserves_other_blocks_and_replies(tmp_path: Path, tool: str) -> None:
+    def read(blocks):
+        if tool == "mcp_tool_call_end":
+            row = {"type": "event_msg", "payload": {"type": tool, "result": {"content": blocks}}}
+        else:
+            row = {"type": "response_item", "payload": {"type": tool, "output": blocks}}
+        entries = [native_message("user", "What changed?"), row, final_record("Two records.")]
+        return read_transcript(write_rollout(tmp_path, entries), include_tool_calls=True)
+
+    first = {"type": "text", "text": "First"}
+    last = {"type": "text", "text": "Last"}
+    expected = read([first, last])
+    assert expected[1]["content"][0] == {"type": "tool_result", "content": "First\nLast"}
+    assert read([first, {"type": "text", "text": None}, last]) == expected
+
+
+def test_rich_retention_keeps_valid_text_next_to_a_null_block(tmp_path: Path) -> None:
+    blocks = [{"type": "text", "text": None}, {"type": "text", "text": "A valid reply."}]
+    path = write_rollout(tmp_path, [{"role": "assistant", "content": blocks}])
+    messages = read_transcript(path, include_tool_calls=True)
+    text, count = prepare_retention_transcript(messages, ["assistant"], True, include_tool_calls=True)
+    assert count == 1 and json.loads(text) == [{"role": "assistant", "content": [blocks[1]]}]
+
+
 @contextmanager
 def capture_http():
     received = []

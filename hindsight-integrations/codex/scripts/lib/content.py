@@ -448,11 +448,7 @@ def _read_transcript_rich(transcript_path: str) -> list:
                         if isinstance(result, dict):
                             content_items = result.get("content", [])
                             if isinstance(content_items, list):
-                                texts = []
-                                for item in content_items:
-                                    if isinstance(item, dict) and item.get("type") == "text":
-                                        texts.append(item.get("text", ""))
-                                result_text = "\n".join(texts)
+                                result_text = "\n".join(_text_parts(content_items, ("text",)))
                             elif isinstance(content_items, str):
                                 result_text = content_items
                         elif isinstance(result, str):
@@ -477,17 +473,18 @@ def _read_transcript_rich(transcript_path: str) -> list:
     return messages
 
 
+def _text_parts(blocks: object, kinds: tuple[str, ...]) -> Iterator[str]:
+    """Keep each reader's accepted block kinds and ignore null or malformed text."""
+    if isinstance(blocks, list):
+        for block in blocks:
+            if isinstance(block, dict) and block.get("type") in kinds and isinstance(block.get("text"), str):
+                yield block["text"]
+
+
 def _extract_text_from_content_blocks(content_blocks: list) -> str:
     """Extract text from Codex content blocks (input_text/output_text)."""
-    if not isinstance(content_blocks, list):
-        return ""
-    text_parts = []
-    for block in content_blocks:
-        if isinstance(block, dict) and block.get("type") in ("input_text", "output_text"):
-            text = block.get("text")
-            if isinstance(text, str) and (t := text.strip()):
-                text_parts.append(t)
-    return "\n".join(text_parts).strip()
+    parts = _text_parts(content_blocks, ("input_text", "output_text"))
+    return "\n".join(filter(None, (text.strip() for text in parts)))
 
 
 def _extract_function_output_text(output) -> str:
@@ -497,13 +494,7 @@ def _extract_function_output_text(output) -> str:
     """
     if isinstance(output, str):
         return output.strip()
-    if isinstance(output, list):
-        texts = []
-        for item in output:
-            if isinstance(item, dict) and item.get("type") in ("input_text", "text"):
-                texts.append(item.get("text", ""))
-        return "\n".join(texts).strip()
-    return ""
+    return "\n".join(_text_parts(output, ("input_text", "text"))).strip()
 
 
 def _truncate(text: str) -> str:
@@ -803,8 +794,8 @@ def _strip_memory_tags_from_blocks(content) -> list:
             continue
         block_type = block.get("type", "")
 
-        if block_type == "text":
-            text = strip_memory_tags(block.get("text", "")).strip()
+        if block_type == "text" and isinstance(block.get("text"), str):
+            text = strip_memory_tags(block["text"]).strip()
             if text:
                 cleaned = {"type": "text", "text": text}
                 source_timestamp = _validate_source_timestamp(block.get("source_timestamp"))
